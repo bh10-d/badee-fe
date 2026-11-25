@@ -64,7 +64,7 @@ const DEFAULT_TRANSFORM: ModelTransform = {
 };
 
 function getBuildVolume(brand: string, model: string): { x: number; y: number; z: number } {
-  if (brand === 'elegoo' && model === 'cc2') return { x: 256, y: 256, z: 256 };
+  if (brand === 'elegoo' && (model === 'cc1' || model === 'cc2')) return { x: 256, y: 256, z: 256 };
   if (brand === 'anycubic' && model === 'kobra-x') return { x: 250, y: 250, z: 260 };
   return { x: 250, y: 250, z: 250 };
 }

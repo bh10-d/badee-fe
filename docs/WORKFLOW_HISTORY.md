@@ -140,3 +140,14 @@
 
 ### Verification
 - `npm run typecheck` + `npx vite build` → 0 errors (`index` 100.8 KB gzip, lazy `BuildPlate3D` 151.2 KB gzip).
+
+---
+
+## 2026-11-25 — Clarify Farm Access Status/Action & Add Elegoo CC1 Build Volume
+
+### Changes
+- Updated `src/components/AdminDevicesTab.tsx`: separated `Active` / `Excluded` status badge from explicit `Exclude` / `Allow` action button so Admins do not accidentally exclude newly admitted printers.
+- Updated `src/components/BuildPlate3D.tsx`: mapped `elegoo/cc1` to `256×256×256mm` build volume alongside `cc2`.
+
+### Verification
+- `npm run typecheck` + `npx vite build` → 0 errors.

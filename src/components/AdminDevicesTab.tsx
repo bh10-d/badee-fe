@@ -315,28 +315,33 @@ export function AdminDevicesTab({
                     </TableCell>
 
                     <TableCell>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={p.isEnabled ? 'secondary' : 'outline'}
-                        disabled={isBusy}
-                        onClick={() => void handleToggleEnabled(p)}
-                        title={
-                          p.isEnabled
-                            ? 'Suspend printer and exclude from Farm'
-                            : 'Re-enable printer and connect to Farm'
-                        }
-                      >
-                        {p.isEnabled ? (
-                          <>
-                            <Power className="h-3.5 w-3.5 text-success" /> Allowed in Farm
-                          </>
-                        ) : (
-                          <>
-                            <PowerOff className="h-3.5 w-3.5 text-muted-foreground" /> Excluded
-                          </>
-                        )}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Badge variant={p.isEnabled ? 'success' : 'outline'}>
+                          {p.isEnabled ? 'Active' : 'Excluded'}
+                        </Badge>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={p.isEnabled ? 'ghost' : 'secondary'}
+                          disabled={isBusy}
+                          onClick={() => void handleToggleEnabled(p)}
+                          title={
+                            p.isEnabled
+                              ? 'Exclude printer from Farm and disconnect driver'
+                              : 'Allow printer into Farm and connect driver'
+                          }
+                        >
+                          {p.isEnabled ? (
+                            <>
+                              <PowerOff className="h-3.5 w-3.5" /> Exclude
+                            </>
+                          ) : (
+                            <>
+                              <Power className="h-3.5 w-3.5 text-success" /> Allow
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </TableCell>
 
                     <TableCell>
