@@ -22,10 +22,10 @@ import {
   Square,
   Thermometer,
   Trash2,
-  Video,
   Wrench,
 } from 'lucide-react';
 import { api } from '@/api';
+import { CameraPlayer } from '@/components/CameraPlayer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -265,24 +265,12 @@ export function PrinterConsoleView({
               ref={cameraBoxRef}
               className="relative flex aspect-video w-full items-center justify-center bg-black/90 text-xs text-muted-foreground"
             >
-              {live?.camera.available &&
-              live.camera.protocol === 'mjpeg' &&
-              live.camera.streamUrl ? (
-                <img
-                  src={live.camera.streamUrl}
-                  alt={`${printer?.name ?? 'Printer'} live camera`}
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                  <Video className="h-8 w-8 opacity-40" />
-                  <span>
-                    {live?.camera.streamUrl
-                      ? `Camera ready (${live.camera.protocol.toUpperCase()} via MediaMTX)`
-                      : 'No live camera signal'}
-                  </span>
-                </div>
-              )}
+              <CameraPlayer
+                printerId={printerId}
+                printerName={printer?.name ?? 'Printer'}
+                protocol={live?.camera.protocol ?? 'none'}
+                available={Boolean(live?.camera.available && live?.camera.streamUrl)}
+              />
 
               {/* Minimal top-left live badge */}
               <div className="absolute left-3 top-3 flex items-center gap-1.5">
