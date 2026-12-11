@@ -3,34 +3,31 @@
 Design contract governed by **Impeccable (`Operate` mode)**, **UI/UX Pro Max**, and **AntiSlop** rules. Every frontend component in `frontend/` must adhere to this file.
 
 ## 1. Design Mode & Brand Identity
-- **Impeccable Mode:** `Operate` — industrial hardware control & multi-printer fleet monitoring.
-- **Visual Direction:** Carbon-Graphite Machined Console. High information density without clutter, crisp 1px structural hairlines, zero decorative glassmorphism, zero purple/indigo AI-slop gradients, zero cards-in-cards nesting.
+- **Impeccable Mode:** `Operate` — Linear / Vercel inspired industrial hardware control & multi-printer fleet console.
+- **Visual Direction:** **CAD Precision Plane** — Unified Light & Dark Semantic Architecture (100% theme-synced Login, Sidebar, Header, Views, Instrument Decks, Modals, and Slicer Studio). Crisp 1px structural hairlines, clean 2-plane surface contrast (`--background` primary stage vs `--sidebar` technical instrument column), bespoke 1px isometric CAD vector schematics (`cad-blueprint.tsx`: `BuildPlateBlueprintSvg`, `MiniBuildPlateSchematic`, `ThermalScaleBar`, `CadEmptyState`), zero `!important` Light Mode overrides, zero hardcoded dark hex colors, zero purple/indigo AI-slop gradients.
 
-## 2. Color System (OKLCH, WCAG AA >= 4.5:1)
-### Dark Theme (Default)
-- `--bg-canvas`: `oklch(0.145 0.006 255)` (`#0b0c0e`) — app canvas
-- `--bg-rail`: `oklch(0.18 0.007 255)` (`#121417`) — sidebar & top bar
-- `--bg-surface`: `oklch(0.205 0.008 255)` (`#16181c`) — primary panel / printer tile
-- `--bg-elevated`: `oklch(0.24 0.01 255)` (`#1d2026`) — hover / popover / active row
-- `--bg-input`: `oklch(0.165 0.006 255)` (`#0f1114`) — form fields
-- `--border`: `oklch(0.285 0.012 255)` (`#272b34`) — structural hairline
-- `--border-strong`: `oklch(0.36 0.015 255)` (`#383e4b`) — interactive focus/hover border
-- `--text-primary`: `oklch(0.95 0.006 255)` (`#edf0f5`)
-- `--text-secondary`: `oklch(0.75 0.014 255)` (`#a4acb9`)
-- `--text-muted`: `oklch(0.64 0.014 255)` (`#86909f`) — >= 5.2:1 contrast on `--bg-surface`
-- `--accent`: `oklch(0.62 0.18 255)` (`#2f81f7`) — primary action & active indicator
-- Semantic status tokens:
-  - `--status-printing`: `oklch(0.66 0.16 148)` (emerald)
-  - `--status-idle`: `oklch(0.64 0.014 255)` (neutral slate)
-  - `--status-dirty`: `oklch(0.76 0.15 75)` (amber — awaiting bed clear)
-  - `--status-error`: `oklch(0.64 0.21 25)` (crimson — fault / E-stop)
-  - `--status-offline`: `oklch(0.48 0.01 255)` (muted graphite)
+## 2. Color System (OKLCH, WCAG AA/AAA)
+### Light Theme (Default, `color-scheme: light`)
+- `--background`: `oklch(0.992 0.0015 260)` — ultra-clean airy near-white canvas
+- `--sidebar`: `oklch(0.972 0.0025 260)` — whisper-quiet alabaster navigation rail (never dark-stuck in Light Mode)
+- `--card`: `oklch(1 0 0)` — pure crisp work surface
+- `--muted`: `oklch(0.958 0.003 260)` — soft subtle tint
+- `--border`: `oklch(0.915 0.004 260)` — delicate 1px hairline
+- `--foreground`: `oklch(0.155 0.012 260)` — primary ink (17.4:1 on white)
+- `--muted-foreground`: `oklch(0.47 0.010 260)` — secondary ink (>= 6.0:1 on white)
+- `--primary`: `oklch(0.51 0.21 258)` — electric cobalt action & focus accent
 
-### Light Theme (`[data-theme="light"]`)
-- `--bg-canvas`: `oklch(0.965 0.004 255)`
-- `--bg-surface`: `oklch(1 0 0)`
-- `--text-primary`: `oklch(0.19 0.01 255)`
-- `--text-muted`: `oklch(0.49 0.015 255)` (>= 5.5:1 on white)
+### Dark Theme (`[data-theme="dark"]`, `color-scheme: dark`)
+- `--background`: `oklch(0.118 0.005 260)` — deep refined obsidian canvas
+- `--sidebar`: `oklch(0.138 0.006 260)` — subtle graphite navigation rail
+- `--card`: `oklch(0.155 0.006 260)` — machined dark surface
+- `--border`: `oklch(0.228 0.008 260)` — structural hairline
+- `--foreground`: `oklch(0.96 0.004 260)` — crisp primary ink
+- `--muted-foreground`: `oklch(0.66 0.009 260)` — muted ink (>= 5.8:1)
+- `--primary`: `oklch(0.63 0.19 256)` — luminous cobalt action & focus accent
+
+### Native CAD / Slicer Studio Tokens (`--studio-*`)
+- Dedicated `--studio-bg`, `--studio-panel`, `--studio-surface`, `--studio-elevated`, `--studio-input`, `--studio-border`, `--studio-border-strong`, `--studio-fg`, `--studio-fg-secondary`, `--studio-fg-muted`, `--studio-orange` defined natively for both Light & Dark themes in `src/styles/app.css` (0 hardcoded hex surfaces, 0 `!important` hacks).
 
 ## 3. Typography & Rhythm
 - **UI & Headings:** `"Plus Jakarta Sans", system-ui, -apple-system, sans-serif`
@@ -39,14 +36,16 @@ Design contract governed by **Impeccable (`Operate` mode)**, **UI/UX Pro Max**, 
 - **Spacing Scale:** Strictly 4px / 8px multiples (`4, 8, 12, 16, 24, 32`).
 - **Radii:** `6px` panels, `4px` controls/badges.
 
-## 4. Layout Architecture (UI/UX Pro Max)
-1. **Top Bar (`52px`):** Brand mark, concise view tabs (`Farm`, `Queue`, `Settings`), live connection pill, Add Printer primary CTA.
-2. **KPI Strip (Single Row, 4 Metrics):** Online Printers, Printing Now, Awaiting Bed Clear, Alerts/Errors. Flat hairline cells, zero heavy drop shadows.
-3. **Fleet Grid:** Responsive auto-fill grid (`minmax(320px, 1fr)`), each Printer Tile has:
-   - Header: Printer name, Brand/Model badge, semantic status pill, mode pill (`Pool` / `Rental` / `Maint`).
-   - Telemetry row: Nozzle & Bed temps (`actual / target`), progress bar & ETA.
-   - Contextual action bar (1 primary + max 2 secondary actions): e.g., `Confirm Bed Clear` when `bedStatus === 'dirty'`, `Pause`/`Stop` when printing, `Inspect` to open detail drawer.
-4. **Detail Drawer / View:** Live camera viewport, safe controls, printer-specific queue, event log.
+## 4. Layout Architecture (Impeccable `Operate` + UI/UX Pro Max)
+1. **Persistent Collapsible Left Navigation Rail (`236px` expanded / `60px` collapsed on `>= 1024px`, slide-over drawer on `< 1024px`):**
+   - Uses dedicated `--sidebar` surface token (3-layer neutral hierarchy: `--background` canvas < `--sidebar` rail < `--card` work surface).
+   - 3 clear operational groups: *Operations* (`Fleet`, `Slicer Studio`, `Print Queue`), *Production* (`Orders`, `Filaments`, `Rentals`), *Intelligence & System* (`Dataset & AI`, `Analytics`, `Devices & Agent`).
+   - Bottom footer isolates user identity, theme/language controls, and Sign Out (`destructive-nav-separation`).
+2. **Contextual Top Utility Bar (`52px`):** Current view `<h1>` title & subtitle (or clickable `Fleet / Printer` breadcrumb), live WebSocket status pill (`aria-live="polite"`), and at most ONE primary contextual CTA.
+3. **Interactive Fleet KPI Strip (Fleet View Only):** Single flat hairline-divided bar (Online, Printing, Awaiting Bed Clear, Active Alerts). Clicking any cell filters the fleet directly; never duplicated on non-Fleet pages.
+4. **Fleet Workspace (`Grid` & `Compact List`):** Search + brand filter pills + view toggle. Flat printer tiles with zero cards-in-cards and zero ghost shadows (declare elevation once via crisp 1px borders). Context-adaptive body (progress bar only when printing, inline amber bed-clear bar when dirty, quiet ready line when idle) + inline telemetry row.
+5. **Sub-Views (`Queue`, `Orders`, `Spools`, `Analytics`, `Dataset`, `Rentals`, `Devices`):** Unified flat underline sub-tabs for multi-part screens, collapsible labeled forms (never crammed into card headers), and `size="xs"` dense table action controls.
+6. **Printer Console:** Live camera stage + smart contextual playback controls (Pause/Resume toggle by state, Stop separated from E-Stop by hairline divider), horizontally scrollable underline bottom tabs, and calm sentence-case control deck cards.
 
 ## 5. Component Craft & Accessibility Rules
 - **Zero raw emojis as UI icons:** Use uniform `1.75px` stroke monochrome SVGs (`lucide-react`).

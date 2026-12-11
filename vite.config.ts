@@ -11,9 +11,29 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss()],
+    optimizeDeps: {
+      include: ['three-bvh-csg', 'three-mesh-bvh', 'meshoptimizer'],
+    },
+    worker: {
+      format: 'es',
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/three')) return 'vendor-three';
+            if (id.includes('node_modules/lucide-react')) return 'vendor-icons';
+            if (id.includes('src/data/slicer-schema') || id.includes('src/data/presets/')) {
+              return 'slicer-schema-data';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {
@@ -24,10 +44,37 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: apiTarget,
           changeOrigin: true,
+          configure: (proxy) => {
+            proxy.removeAllListeners('error');
+            proxy.on('error', (err, _req, res) => {
+              const code = (err as NodeJS.ErrnoException).code ?? '';
+              if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ECONNREFUSED') {
+                if (res && 'writeHead' in res && !res.headersSent) {
+                  res.writeHead(503, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ message: 'Backend API is restarting, please retry.' }));
+                }
+                return;
+              }
+              console.warn(`[proxy /api] ${err.message}`);
+            });
+          },
         },
         '/ws': {
           target: wsTarget,
           ws: true,
+          configure: (proxy) => {
+            proxy.removeAllListeners('error');
+            proxy.on('error', (err) => {
+              const code = (err as NodeJS.ErrnoException).code ?? '';
+              if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ECONNREFUSED') return;
+              console.warn(`[proxy /ws] ${err.message}`);
+            });
+            proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+              socket.on('error', () => {
+                /* ignore transient client disconnect ECONNRESET */
+              });
+            });
+          },
         },
       },
     },

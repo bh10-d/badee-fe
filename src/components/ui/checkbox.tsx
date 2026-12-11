@@ -22,6 +22,7 @@ export function Checkbox({
   'aria-label': ariaLabel,
 }: CheckboxProps) {
   return (
+    // biome-ignore lint/a11y/useSemanticElements: Custom accessible checkbox primitive for consistent cross-browser light/dark rendering
     <button
       id={id}
       type="button"
@@ -31,7 +32,7 @@ export function Checkbox({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-[color,background-color,border-color] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-45',
         checked
           ? 'border-primary bg-primary text-primary-foreground shadow-xs'
           : 'border-input bg-background/60 hover:border-foreground/40',

@@ -28,10 +28,7 @@ export function Slider({
   return (
     <div className={cn('relative flex h-5 flex-1 items-center select-none', className)}>
       <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-        <div
-          className="h-full bg-primary transition-[width] duration-75"
-          style={{ width: `${pct}%` }}
-        />
+        <div className="h-full bg-primary transition-[width] duration-75" style={{ width: `${pct}%` }} />
       </div>
       <div
         className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 rounded-full border-2 border-primary bg-background shadow-sm"

@@ -1,0 +1,338 @@
+/* ============================================================================
+ * CAD Precision Motion — Standalone Stylesheet
+ * ----------------------------------------------------------------------------
+ * Self-contained CSS keyframes & utility classes for mechanical CAD/3D-printer
+ * motion and OKLCH shimmer skeletons. Zero framework dependencies: copy the
+ * `motion/` folder into any React, Vite, Next.js, or plain HTML project.
+ * ============================================================================ */
+
+:root {
+  --cad-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --cad-shimmer-tone: var(--muted-foreground, #71717a);
+}
+
+/* ── Shimmer Skeleton ──────────────────────────────────────────────────────── */
+
+@keyframes cad-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.cad-skeleton {
+  background: linear-gradient(
+    105deg,
+    color-mix(in oklch, var(--cad-shimmer-tone) 9%, transparent) 25%,
+    color-mix(in oklch, var(--cad-shimmer-tone) 17%, transparent) 50%,
+    color-mix(in oklch, var(--cad-shimmer-tone) 9%, transparent) 75%
+  );
+  background-size: 220% 100%;
+  animation: cad-shimmer 1.65s ease-in-out infinite;
+}
+
+/* ── Mechanical CAD Keyframes (GPU-composited transform / opacity / dash) ─── */
+
+@keyframes cad-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cad-draw {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes cad-layer-rise {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cad-layer-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.4px);
+  }
+}
+
+@keyframes cad-layer-cycle {
+  0% {
+    opacity: 0.14;
+    transform: translateY(4.5px) scale(0.96);
+  }
+  22%,
+  72% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  92%,
+  100% {
+    opacity: 0.14;
+    transform: translateY(4.5px) scale(0.96);
+  }
+}
+
+@keyframes cad-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cad-scale-y {
+  from {
+    opacity: 0;
+    transform: scaleY(0);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes cad-bracket-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--cad-dx, 0px), var(--cad-dy, 0px));
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes cad-dash-flow {
+  from {
+    stroke-dashoffset: 12;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes cad-reticle-pulse {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes cad-radar-wave {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.32);
+  }
+  80%,
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes cad-spool-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cad-scan-x {
+  0%,
+  100% {
+    transform: translateX(-18px);
+  }
+  50% {
+    transform: translateX(18px);
+  }
+}
+
+@keyframes cad-scan-y {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(-20px);
+  }
+  50% {
+    opacity: 0.68;
+    transform: translateY(20px);
+  }
+}
+
+@keyframes cad-nozzle-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+/* ── Semantic Utility Classes ──────────────────────────────────────────────── */
+
+.cad-svg-center {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cad-fade-in {
+  animation: cad-fade-in 440ms var(--cad-ease-out) both;
+}
+
+.cad-draw {
+  stroke-dasharray: 100;
+  animation: cad-draw 580ms var(--cad-ease-out) both;
+}
+
+.cad-layer-rise {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-layer-rise 500ms var(--cad-ease-out) both;
+}
+
+.cad-layer-float {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-layer-float 3.2s ease-in-out 0.65s infinite;
+}
+
+.cad-layer-cycle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-layer-cycle 2.1s var(--cad-ease-out) infinite;
+}
+
+.cad-pop-in {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-pop-in 360ms var(--cad-ease-out) both;
+}
+
+.cad-scale-y {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-scale-y 460ms var(--cad-ease-out) both;
+}
+
+.cad-bracket-in {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-bracket-in 480ms var(--cad-ease-out) both;
+}
+
+.cad-dash-flow {
+  animation: cad-dash-flow 1.25s linear infinite;
+}
+
+.cad-dash-flow-slow {
+  animation: cad-dash-flow 3.6s linear infinite;
+}
+
+.cad-reticle-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-reticle-pulse 2.8s var(--cad-ease-out) infinite;
+}
+
+.cad-radar-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-radar-wave 2.8s var(--cad-ease-out) infinite;
+}
+
+.cad-radar-wave-fast {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-radar-wave 1.65s var(--cad-ease-out) infinite;
+}
+
+.cad-spool-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-spool-spin 16s linear infinite;
+}
+
+.cad-spool-spin-fast {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cad-spool-spin 3.2s linear infinite;
+}
+
+.cad-scan-x {
+  animation: cad-scan-x 4.2s ease-in-out infinite;
+}
+
+.cad-scan-y {
+  animation: cad-scan-y 3.4s ease-in-out infinite;
+}
+
+.cad-nozzle-bob {
+  animation: cad-nozzle-bob 2.1s ease-in-out infinite;
+}
+
+/* ── Accessibility: Reduced Motion ─────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .cad-skeleton {
+    animation-name: none;
+    background: color-mix(in oklch, var(--cad-shimmer-tone) 11%, transparent);
+  }
+
+  .cad-fade-in,
+  .cad-draw,
+  .cad-layer-rise,
+  .cad-layer-float,
+  .cad-layer-cycle,
+  .cad-pop-in,
+  .cad-scale-y,
+  .cad-bracket-in,
+  .cad-dash-flow,
+  .cad-dash-flow-slow,
+  .cad-spool-spin,
+  .cad-spool-spin-fast,
+  .cad-scan-x,
+  .cad-scan-y,
+  .cad-nozzle-bob {
+    animation-name: none;
+    opacity: 1;
+    transform: none;
+    stroke-dashoffset: 0;
+  }
+
+  .cad-reticle-pulse,
+  .cad-radar-wave,
+  .cad-radar-wave-fast {
+    animation-name: none;
+    opacity: 0;
+  }
+}

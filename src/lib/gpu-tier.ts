@@ -14,25 +14,25 @@ export interface GpuProfile {
 
 const PROFILES: Record<GpuTier, Omit<GpuProfile, 'tier' | 'rendererName' | 'isSoftwareRenderer'>> = {
   low: {
-    maxFileMb: 15,
-    maxTriangles: 150_000,
-    maxGcodeSegments: 150_000,
+    maxFileMb: 50,
+    maxTriangles: 500_000,
+    maxGcodeSegments: 600_000,
     pixelRatio: 1,
     antialias: false,
     defaultSingleLayer: true,
   },
   medium: {
-    maxFileMb: 40,
-    maxTriangles: 450_000,
-    maxGcodeSegments: 450_000,
+    maxFileMb: 75,
+    maxTriangles: 1_200_000,
+    maxGcodeSegments: 1_200_000,
     pixelRatio: 1.5,
     antialias: true,
     defaultSingleLayer: true,
   },
   high: {
-    maxFileMb: 100,
-    maxTriangles: 1_200_000,
-    maxGcodeSegments: 1_200_000,
+    maxFileMb: 150,
+    maxTriangles: 2_500_000,
+    maxGcodeSegments: 2_500_000,
     pixelRatio: 2,
     antialias: true,
     defaultSingleLayer: false,
@@ -40,8 +40,7 @@ const PROFILES: Record<GpuTier, Omit<GpuProfile, 'tier' | 'rendererName' | 'isSo
 };
 
 const SOFTWARE_RE = /swiftshader|llvmpipe|softpipe|microsoft basic render|mesa offscreen/i;
-const DISCRETE_GPU_RE =
-  /nvidia|geforce|rtx|gtx|quadro|radeon rx\s*[56789]|radeon pro|arc\s*a\d/i;
+const DISCRETE_GPU_RE = /nvidia|geforce|rtx|gtx|quadro|radeon rx\s*[56789]|radeon pro|arc\s*a\d/i;
 const INTEGRATED_RE = /intel|uhd|iris|hd graphics|mali|adreno|powervr|apple m/i;
 
 export function getProfileForTier(
