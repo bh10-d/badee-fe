@@ -3,10 +3,16 @@
 > Đọc file này, [ARCHITECTURE.md](./ARCHITECTURE.md) và [DESIGN.md](../DESIGN.md) trước khi bắt đầu task mới trong repo `frontend`.
 
 ## Trạng thái hiện tại
+- **2026-12-13:** Phase 12 Preview XYZ foundation fix complete; wider VPQE work remains in progress in backend [checkpoint](../../backend/docs/PHASE12_IMPLEMENTATION.md).
 - **Giai đoạn:** **HOÀN TẤT CẢ 3 GIAI ĐOẠN** (Login JWT, phân quyền UI Admin/Operator/Renter, Tab Rentals quản lý phiên thuê).
 - **Task kế tiếp:** Chạy `npm install && npm run dev` cổng `6000` kết nối với Backend `:6001`.
 
 ---
+
+### [2026-12-13 — Preserve non-planar XYZ in Preview]
+- `src/lib/plate-parser.ts`: preserve distinct start/end Z in extrusion and travel, use XYZ path length for flow/time, retain descending-start bounds and actual seam position, include vertical motion. Keep non-planar micro-segments out of planar coalescing. Renderer already consumes both endpoint heights; buffer contract unchanged.
+- Added two regression cases covering ascending/descending/vertical paths and decimation. All frontend tests **47/47**, typecheck and scoped Biome PASS. Applied project `vercel-react-best-practices` JavaScript performance guidance and requested Ponytail full.
+- **Audit 3 chiều:** Performance — single-pass metric updates, existing typed buffers, no new dependency; exact non-planar paths can retain more segments than coalesced planar paths (existing silhouette-preservation behavior). API/Data — no REST/WS or fetch changes. Security/A11y — no UI controls/styles/permissions changed; no raw HTML, printer commands or user-data mutation. Arc parsing and markerless non-planar layer inference remain separate pending Phase 12 work.
 
 ## Lịch sử Task
 

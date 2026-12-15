@@ -312,8 +312,8 @@ export const SlicerCalibrationView: React.FC<Props> = ({
         gcodeText: gc.gcodeText,
         startNow: true,
         autoLevel: false,
-        estimatedSec: job.result.estimatedSec,
-        filamentGrams: job.result.filamentGrams,
+        estimatedSec: job.result.estimatedSec ?? undefined,
+        filamentGrams: job.result.filamentGrams ?? undefined,
       });
 
       const createdRun = await api.createCalibrationRun({

@@ -10,9 +10,12 @@ interface Props {
   activePlateName: string;
   plateStlFiles: LoadedStl[];
   selectedStlId: string | null;
+  selectedStlIds?: string[];
   objectOverrides: Record<string, ParamMap>;
   projectFilaments: ProjectFilament[];
-  onSelectStl: (id: string) => void;
+  onSelectStl: (id: string, opts?: { additive?: boolean; range?: boolean }) => void;
+  onSelectAll?: () => void;
+  onClearSelection?: () => void;
   onSplitToParts: () => void;
   onAssemblePlateParts: () => void;
   onAddVolumePrimitive: (shape: 'cube' | 'cylinder' | 'sphere', role: 'negative' | 'modifier') => void;
@@ -25,9 +28,12 @@ export function SlicerObjectsTree({
   activePlateName,
   plateStlFiles,
   selectedStlId,
+  selectedStlIds,
   objectOverrides,
   projectFilaments,
   onSelectStl,
+  onSelectAll,
+  onClearSelection,
   onSplitToParts,
   onAssemblePlateParts,
   onAddVolumePrimitive,
@@ -36,6 +42,9 @@ export function SlicerObjectsTree({
   onDeleteObject,
 }: Props) {
   const { bi } = useI18n();
+  const selectedSet = new Set(
+    selectedStlIds && selectedStlIds.length > 0 ? selectedStlIds : selectedStlId ? [selectedStlId] : [],
+  );
 
   return (
     <>
@@ -90,6 +99,29 @@ export function SlicerObjectsTree({
           <Layers className="h-2.5 w-2.5" />
           Dải Z
         </button>
+        {plateStlFiles.length > 1 && onSelectAll && (
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedSet.size === plateStlFiles.length && onClearSelection) onClearSelection();
+              else onSelectAll();
+            }}
+            title={bi(
+              'Chọn tất cả vật thể trên bàn (Ctrl+A) · Giữ Ctrl+Click để chọn nhiều vật thể',
+              'Select all objects on plate (Ctrl+A) · Hold Ctrl+Click to multi-select',
+            )}
+            className={cn(
+              'ml-auto rounded border px-1.5 py-0.5 cursor-pointer',
+              selectedSet.size > 1
+                ? 'border-primary/50 bg-primary/15 text-primary font-semibold'
+                : 'border-studio-border-strong bg-studio-surface text-studio-fg-secondary hover:border-primary',
+            )}
+          >
+            {selectedSet.size > 1
+              ? `${selectedSet.size}/${plateStlFiles.length} ${bi('đã chọn', 'sel')}`
+              : bi('Chọn hết', 'All')}
+          </button>
+        )}
       </div>
 
       <div className="max-h-52 space-y-1.5 overflow-y-auto border-b border-studio-border p-2.5">
@@ -100,7 +132,7 @@ export function SlicerObjectsTree({
           </div>
         ) : (
           plateStlFiles.map((f) => {
-            const isSel = selectedStlId === f.id;
+            const isSel = selectedSet.has(f.id);
             const ovCount = Object.keys(objectOverrides[f.id] ?? {}).length;
             const paintColCount = Object.keys(f.paintColor ?? {}).length;
             const hrCount = f.layerRanges?.length ?? 0;
@@ -109,9 +141,19 @@ export function SlicerObjectsTree({
             return (
               <div
                 key={f.id}
-                onClick={() => onSelectStl(f.id)}
+                onClick={(e) =>
+                  onSelectStl(f.id, {
+                    additive: e.ctrlKey || e.metaKey,
+                    range: e.shiftKey,
+                  })
+                }
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') onSelectStl(f.id);
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    onSelectStl(f.id, {
+                      additive: e.ctrlKey || e.metaKey,
+                      range: e.shiftKey,
+                    });
+                  }
                 }}
                 className={cn(
                   'flex cursor-pointer items-center justify-between gap-1.5 rounded-[4px] border px-2 py-1.5 text-[11px]',

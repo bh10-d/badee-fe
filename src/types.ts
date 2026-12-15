@@ -78,6 +78,7 @@ export interface PrinterCapabilities {
   emergencyStop: boolean;
   setTemperature: boolean;
   home: boolean;
+  axisJog?: boolean;
   light: boolean;
   camera: boolean;
   multiMaterial: boolean;
@@ -342,6 +343,7 @@ export interface ProjectFilament {
   id: number;
   material: string;
   colorHex: string;
+  presetName?: string;
   nozzleTemp?: number;
   bedTemp?: number;
   firstNozzleTemp?: number;
@@ -349,6 +351,8 @@ export interface ProjectFilament {
   maxVolSpeed?: number;
   flowRatio?: number;
   pressureAdvance?: number;
+  enablePressureAdvance?: boolean;
+  profileValues?: Record<string, string | number | boolean>;
 }
 
 export interface HeightRangeModifier {
@@ -410,6 +414,7 @@ export interface SlicerSettings {
   enablePrimeTower?: boolean;
   primeTowerWidthMm?: number;
   primeVolumeMm3?: number;
+  primeTowerPos?: { x: number; y: number };
   flushIntoInfill?: boolean;
   flushIntoSupport?: boolean;
   flushVolumesMatrix?: number[];

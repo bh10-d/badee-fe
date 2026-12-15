@@ -7,6 +7,8 @@ export interface Imported3mfPart {
   groupName: string;
   role: 'normal' | 'negative' | 'modifier';
   extruder: number;
+  plateIndex: number;
+  plateName?: string;
   placement: { x: number; y: number; z: number } | null;
   overrides: Record<string, string | number | boolean>;
   layerRanges: HeightRangeModifier[];
@@ -15,9 +17,17 @@ export interface Imported3mfPart {
   paintSeam: Record<number, number>;
 }
 
+export interface Imported3mfPlate {
+  index: number;
+  name: string;
+  filamentIds?: number[];
+  primeTowerPos?: { x: number; y: number };
+}
+
 export interface Imported3mfProject {
   parts: Imported3mfPart[];
   filaments: ProjectFilament[];
+  plates: Imported3mfPlate[];
   plateName?: string;
 }
 
@@ -353,6 +363,46 @@ function applyTransform3x4(vertices: number[], t: number[]): number[] {
   return out;
 }
 
+function det3x4(t: number[] | null): number {
+  if (!t || t.length !== 12) return 1;
+  const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = t;
+  return (
+    m00 * (m11 * m22 - m12 * m21) -
+    m01 * (m10 * m22 - m12 * m20) +
+    m02 * (m10 * m21 - m11 * m20)
+  );
+}
+
+function computeVertexBounds(vertices: number[]): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+} {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < vertices.length; i += 3) {
+    const x = vertices[i];
+    const y = vertices[i + 1];
+    const z = vertices[i + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return Number.isFinite(minX)
+    ? { minX, maxX, minY, maxY, minZ, maxZ }
+    : { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+}
+
 interface ParsedMeshObj {
   vertices: number[];
   triangles: Array<[number, number, number]>;
@@ -500,6 +550,10 @@ export async function import3mfProject(
     }
   >();
   let plateName: string | undefined;
+  const plateQueueByObjectId = new Map<string, Array<{ plateIndex: number; plateName: string }>>();
+  const plateNameByIndex = new Map<number, string>();
+  const plateFilamentIdsByIndex = new Map<number, number[]>();
+  const plateRawTowerPosByIndex = new Map<number, { x: number; y: number }>();
 
   const modelSettingsRaw = entries.get('Metadata/model_settings.config');
   if (modelSettingsRaw) {
@@ -572,13 +626,72 @@ export async function import3mfProject(
       }
       objMetaMap.set(oid, { name: oName, extruder: oExt, parts: pMap, layerRanges });
     }
-    const plateEl = doc.getElementsByTagName('plate')[0];
-    if (plateEl) {
-      for (const m of Array.from(plateEl.getElementsByTagName('metadata'))) {
-        if (m.getAttribute('key') === 'plater_name' && m.getAttribute('value')) {
-          plateName = m.getAttribute('value')!;
+
+    const plateEls = Array.from(doc.getElementsByTagName('plate'));
+    plateEls.forEach((plateEl, pSeqIdx) => {
+      let platerId = pSeqIdx + 1;
+      let platerName = '';
+      let rawTowerX: number | null = null;
+      let rawTowerY: number | null = null;
+      for (const ch of Array.from(plateEl.children)) {
+        if (ch.tagName === 'metadata') {
+          const k = ch.getAttribute('key');
+          const v = ch.getAttribute('value') || '';
+          if (k === 'plater_id' && Number(v) >= 1) platerId = Math.round(Number(v));
+          if (k === 'plater_name' && v) platerName = v;
+          if ((k === 'wipe_tower_x' || k === 'prime_tower_x') && Number.isFinite(Number(v))) {
+            rawTowerX = Number(v);
+          }
+          if ((k === 'wipe_tower_y' || k === 'prime_tower_y') && Number.isFinite(Number(v))) {
+            rawTowerY = Number(v);
+          }
         }
       }
+      if (rawTowerX !== null && rawTowerY !== null) {
+        plateRawTowerPosByIndex.set(platerId, { x: rawTowerX, y: rawTowerY });
+      }
+      const resolvedName = platerName || `Plate ${platerId}`;
+      if (pSeqIdx === 0 && platerName) plateName = platerName;
+      plateNameByIndex.set(platerId, resolvedName);
+
+      for (const instEl of Array.from(plateEl.getElementsByTagName('model_instance'))) {
+        let instObjId = '';
+        for (const m of Array.from(instEl.getElementsByTagName('metadata'))) {
+          if (m.getAttribute('key') === 'object_id' && m.getAttribute('value')) {
+            instObjId = m.getAttribute('value')!.trim();
+          }
+        }
+        if (!instObjId) continue;
+        const q = plateQueueByObjectId.get(instObjId) ?? [];
+        q.push({ plateIndex: platerId, plateName: resolvedName });
+        plateQueueByObjectId.set(instObjId, q);
+      }
+    });
+  }
+
+  // Enrich plate names from optional `Metadata/plate_*.json` if present
+  for (const [entryPath, entryBytes] of entries.entries()) {
+    const match = /^Metadata\/plate_(\d+)\.json$/i.exec(entryPath);
+    if (!match) continue;
+    const pIdx = Number(match[1]);
+    if (!Number.isInteger(pIdx) || pIdx < 1) continue;
+    try {
+      const pJson = JSON.parse(decoder.decode(entryBytes)) as Record<string, unknown>;
+      const jsonName = typeof pJson.plate_name === 'string' ? pJson.plate_name.trim() : '';
+      if (jsonName && !plateNameByIndex.has(pIdx)) {
+        plateNameByIndex.set(pIdx, jsonName);
+      }
+      if (Array.isArray(pJson.filament_ids)) {
+        const parsedIds = pJson.filament_ids
+          .map((id) => Number(id))
+          .filter((id) => Number.isInteger(id) && id >= 0 && id < 16)
+          .map((id) => id + 1);
+        if (parsedIds.length > 0) {
+          plateFilamentIdsByIndex.set(pIdx, Array.from(new Set(parsedIds)));
+        }
+      }
+    } catch {
+      /* ignore non-JSON plate metadata */
     }
   }
 
@@ -638,72 +751,253 @@ export async function import3mfProject(
       ? mainParsed.buildItems
       : Array.from(mainParsed.objects.keys()).map((objectId) => ({ objectId, transform: null }));
 
-  const outParts: Imported3mfPart[] = [];
+  interface Pending3mfPart {
+    part: Omit<Imported3mfPart, 'placement'>;
+    bounds: ReturnType<typeof computeVertexBounds>;
+    worldCx: number;
+    worldCy: number;
+    worldMinZ: number;
+    hasTransform: boolean;
+  }
+
+  const pendingParts: Pending3mfPart[] = [];
+  const spatialBucketToPlate = new Map<string, number>();
+  let nextFallbackPlateIdx = Math.max(2, ...Array.from(plateNameByIndex.keys(), (k) => k + 1));
+  const bedW = bedCenterMm.x * 2;
+  const bedD = bedCenterMm.y * 2;
   let partCounter = 0;
 
-  for (const item of itemsToEmit) {
+  const resolveItemPlate = (
+    objectId: string,
+    bounds: ReturnType<typeof computeVertexBounds>,
+  ): { plateIndex: number; plateName: string } => {
+    const queue = plateQueueByObjectId.get(objectId);
+    const assigned = queue && queue.length > 0 ? queue.shift()! : null;
+    if (assigned) return assigned;
+
+    // Spatial fallback when `.3mf` has no <plate> mapping in Metadata/model_settings.config
+    const cx = (bounds.minX + bounds.maxX) / 2;
+    const cy = (bounds.minY + bounds.maxY) / 2;
+    const isOnPlate1 = cx >= -15 && cx <= bedW + 15 && cy >= -15 && cy <= bedD + 15;
+    if (isOnPlate1) {
+      return { plateIndex: 1, plateName: plateNameByIndex.get(1) ?? 'Plate 1' };
+    }
+    const col = Math.round((cx - bedCenterMm.x) / Math.max(100, bedW * 1.1));
+    const row = Math.round((cy - bedCenterMm.y) / Math.max(100, bedD * 1.1));
+    if (col === 0 && row === 0) {
+      return { plateIndex: 1, plateName: plateNameByIndex.get(1) ?? 'Plate 1' };
+    }
+    const key = `${col},${row}`;
+    let pIdx = spatialBucketToPlate.get(key);
+    if (!pIdx) {
+      pIdx = nextFallbackPlateIdx++;
+      spatialBucketToPlate.set(key, pIdx);
+    }
+    const pName = plateNameByIndex.get(pIdx) ?? `Plate ${pIdx}`;
+    plateNameByIndex.set(pIdx, pName);
+    return { plateIndex: pIdx, plateName: pName };
+  };
+
+  for (let itemIdx = 0; itemIdx < itemsToEmit.length; itemIdx++) {
+    const item = itemsToEmit[itemIdx];
     const rootObj = mainParsed.objects.get(item.objectId);
     if (!rootObj) continue;
     const oMeta = objMetaMap.get(item.objectId);
     const groupName = oMeta?.name || `${sourceFilename.replace(/\.3mf$/i, '')}_${item.objectId}`;
-    const placement = item.transform
-      ? {
-          x: Number((item.transform[9] - bedCenterMm.x).toFixed(2)),
-          y: Number((item.transform[10] - bedCenterMm.y).toFixed(2)),
-          z: Math.max(0, Number((item.transform[11] || 0).toFixed(2))),
-        }
-      : null;
+    const itemFlip = det3x4(item.transform) < 0;
 
     if (rootObj.components.length > 0) {
-      const groupId = rootObj.components.length > 1 ? `grp_${Date.now()}_${item.objectId}` : null;
+      const groupId = rootObj.components.length > 1 ? `grp_${Date.now()}_${item.objectId}_${itemIdx}` : null;
+      const itemParts: Array<{
+        cleanName: string;
+        worldVerts: number[];
+        tris: Array<[number, number, number]>;
+        sub: ParsedMeshObj;
+        pMeta:
+          | {
+              name: string;
+              role: 'normal' | 'negative' | 'modifier';
+              extruder: number;
+              overrides: Record<string, string | number | boolean>;
+            }
+          | undefined;
+        bounds: ReturnType<typeof computeVertexBounds>;
+      }> = [];
+
+      let unionMinX = Infinity,
+        unionMaxX = -Infinity,
+        unionMinY = Infinity,
+        unionMaxY = -Infinity,
+        unionMinZ = Infinity,
+        unionMaxZ = -Infinity;
+
       for (const comp of rootObj.components) {
         const srcMap = comp.path ? getSubObjects(comp.path) : mainParsed.objects;
         const sub = srcMap.get(comp.objectId);
         if (!sub || sub.triangles.length === 0) continue;
         const pMeta = oMeta?.parts.get(comp.objectId);
-        const transformedVerts = comp.transform
-          ? applyTransform3x4(sub.vertices, comp.transform)
-          : sub.vertices;
+        const compVerts = comp.transform ? applyTransform3x4(sub.vertices, comp.transform) : sub.vertices;
+        const worldVerts = item.transform ? applyTransform3x4(compVerts, item.transform) : compVerts;
+        const flipWinding = (det3x4(comp.transform) < 0) !== itemFlip;
+        const tris = flipWinding
+          ? sub.triangles.map(([a, b, c]) => [a, c, b] as [number, number, number])
+          : sub.triangles;
+        const bounds = computeVertexBounds(worldVerts);
+        if (bounds.minX < unionMinX) unionMinX = bounds.minX;
+        if (bounds.maxX > unionMaxX) unionMaxX = bounds.maxX;
+        if (bounds.minY < unionMinY) unionMinY = bounds.minY;
+        if (bounds.maxY > unionMaxY) unionMaxY = bounds.maxY;
+        if (bounds.minZ < unionMinZ) unionMinZ = bounds.minZ;
+        if (bounds.maxZ > unionMaxZ) unionMaxZ = bounds.maxZ;
         const cleanName = `${(pMeta?.name || `${groupName}_part_${++partCounter}`).replace(/\.stl$/i, '')}.stl`;
-        outParts.push({
-          filename: cleanName,
-          stlBytes: trianglesToBinaryStl(transformedVerts, sub.triangles, cleanName),
-          objectGroupId: groupId,
-          groupName,
-          role: pMeta?.role ?? 'normal',
-          extruder: pMeta?.extruder ?? oMeta?.extruder ?? 1,
-          placement,
-          overrides: pMeta?.overrides ?? {},
-          layerRanges: oMeta?.layerRanges ?? [],
-          paintColor: sub.paintColor,
-          paintSupport: sub.paintSupport,
-          paintSeam: sub.paintSeam,
+        itemParts.push({ cleanName, worldVerts, tris, sub, pMeta, bounds });
+      }
+
+      if (itemParts.length === 0) continue;
+      const itemBounds = Number.isFinite(unionMinX)
+        ? { minX: unionMinX, maxX: unionMaxX, minY: unionMinY, maxY: unionMaxY, minZ: unionMinZ, maxZ: unionMaxZ }
+        : itemParts[0].bounds;
+      const plateInfo = resolveItemPlate(item.objectId, itemBounds);
+
+      for (const ip of itemParts) {
+        pendingParts.push({
+          part: {
+            filename: ip.cleanName,
+            stlBytes: trianglesToBinaryStl(ip.worldVerts, ip.tris, ip.cleanName),
+            objectGroupId: groupId,
+            groupName,
+            role: ip.pMeta?.role ?? 'normal',
+            extruder: ip.pMeta?.extruder ?? oMeta?.extruder ?? 1,
+            plateIndex: plateInfo.plateIndex,
+            plateName: plateInfo.plateName,
+            overrides: ip.pMeta?.overrides ?? {},
+            layerRanges: oMeta?.layerRanges ?? [],
+            paintColor: ip.sub.paintColor,
+            paintSupport: ip.sub.paintSupport,
+            paintSeam: ip.sub.paintSeam,
+          },
+          bounds: ip.bounds,
+          worldCx: (ip.bounds.minX + ip.bounds.maxX) / 2,
+          worldCy: (ip.bounds.minY + ip.bounds.maxY) / 2,
+          worldMinZ: ip.bounds.minZ,
+          hasTransform: Boolean(item.transform),
         });
       }
     } else if (rootObj.triangles.length > 0) {
+      const worldVerts = item.transform
+        ? applyTransform3x4(rootObj.vertices, item.transform)
+        : rootObj.vertices;
+      const tris = itemFlip
+        ? rootObj.triangles.map(([a, b, c]) => [a, c, b] as [number, number, number])
+        : rootObj.triangles;
+      const bounds = computeVertexBounds(worldVerts);
+      const plateInfo = resolveItemPlate(item.objectId, bounds);
       const cleanName = `${groupName.replace(/\.stl$/i, '')}.stl`;
-      outParts.push({
-        filename: cleanName,
-        stlBytes: trianglesToBinaryStl(rootObj.vertices, rootObj.triangles, cleanName),
-        objectGroupId: null,
-        groupName,
-        role: 'normal',
-        extruder: oMeta?.extruder ?? 1,
-        placement,
-        overrides: {},
-        layerRanges: oMeta?.layerRanges ?? [],
-        paintColor: rootObj.paintColor,
-        paintSupport: rootObj.paintSupport,
-        paintSeam: rootObj.paintSeam,
+      pendingParts.push({
+        part: {
+          filename: cleanName,
+          stlBytes: trianglesToBinaryStl(worldVerts, tris, cleanName),
+          objectGroupId: null,
+          groupName,
+          role: 'normal',
+          extruder: oMeta?.extruder ?? 1,
+          plateIndex: plateInfo.plateIndex,
+          plateName: plateInfo.plateName,
+          overrides: {},
+          layerRanges: oMeta?.layerRanges ?? [],
+          paintColor: rootObj.paintColor,
+          paintSupport: rootObj.paintSupport,
+          paintSeam: rootObj.paintSeam,
+        },
+        bounds,
+        worldCx: (bounds.minX + bounds.maxX) / 2,
+        worldCy: (bounds.minY + bounds.maxY) / 2,
+        worldMinZ: bounds.minZ,
+        hasTransform: Boolean(item.transform),
       });
     }
   }
 
-  if (outParts.length === 0) {
+  if (pendingParts.length === 0) {
     throw new Error(`No printable 3D meshes found inside "${sourceFilename}"`);
   }
 
-  return { parts: outParts, filaments, plateName };
+  // Normalize world coordinates per plate into plate-local coordinates centered at (0, 0)
+  const partsByPlate = new Map<number, Pending3mfPart[]>();
+  for (const pp of pendingParts) {
+    const arr = partsByPlate.get(pp.part.plateIndex) ?? [];
+    arr.push(pp);
+    partsByPlate.set(pp.part.plateIndex, arr);
+  }
+
+  const plateOriginMap = new Map<number, { originX: number; originY: number }>();
+  for (const [pIdx, pList] of partsByPlate.entries()) {
+    let pMinX = Infinity,
+      pMaxX = -Infinity,
+      pMinY = Infinity,
+      pMaxY = -Infinity;
+    for (const pp of pList) {
+      if (pp.bounds.minX < pMinX) pMinX = pp.bounds.minX;
+      if (pp.bounds.maxX > pMaxX) pMaxX = pp.bounds.maxX;
+      if (pp.bounds.minY < pMinY) pMinY = pp.bounds.minY;
+      if (pp.bounds.maxY > pMaxY) pMaxY = pp.bounds.maxY;
+    }
+    const originX = pMinX >= -15 && pMaxX <= bedW + 15 ? bedCenterMm.x : (pMinX + pMaxX) / 2;
+    const originY = pMinY >= -15 && pMaxY <= bedD + 15 ? bedCenterMm.y : (pMinY + pMaxY) / 2;
+    plateOriginMap.set(pIdx, { originX, originY });
+  }
+
+  const outParts: Imported3mfPart[] = pendingParts.map((pp) => {
+    const origin = plateOriginMap.get(pp.part.plateIndex) ?? {
+      originX: bedCenterMm.x,
+      originY: bedCenterMm.y,
+    };
+    return {
+      ...pp.part,
+      placement: pp.hasTransform
+        ? {
+            x: Number((pp.worldCx - origin.originX).toFixed(2)),
+            y: Number((pp.worldCy - origin.originY).toFixed(2)),
+            z: Math.max(0, Number(pp.worldMinZ.toFixed(2))),
+          }
+        : null,
+    };
+  });
+
+  const plates: Imported3mfPlate[] = Array.from(partsByPlate.keys())
+    .sort((a, b) => a - b)
+    .map((index) => {
+      const rawPt = plateRawTowerPosByIndex.get(index);
+      const primeTowerPos = rawPt
+        ? {
+            x: Number(
+              (
+                rawPt.x -
+                (rawPt.x >= -15 && rawPt.x <= bedW + 15
+                  ? bedCenterMm.x
+                  : (plateOriginMap.get(index)?.originX ?? bedCenterMm.x))
+              ).toFixed(2),
+            ),
+            y: Number(
+              (
+                rawPt.y -
+                (rawPt.y >= -15 && rawPt.y <= bedD + 15
+                  ? bedCenterMm.y
+                  : (plateOriginMap.get(index)?.originY ?? bedCenterMm.y))
+              ).toFixed(2),
+            ),
+          }
+        : undefined;
+      const filamentIds = plateFilamentIdsByIndex.get(index);
+      return {
+        index,
+        name: plateNameByIndex.get(index) ?? `Plate ${index}`,
+        ...(filamentIds ? { filamentIds } : {}),
+        ...(primeTowerPos ? { primeTowerPos } : {}),
+      };
+    });
+
+  return { parts: outParts, filaments, plates, plateName };
 }
 
 function xmlEsc(str: string): string {

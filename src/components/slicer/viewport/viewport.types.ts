@@ -8,6 +8,7 @@ export interface StudioStlItem {
   color: string;
   role?: 'normal' | 'negative' | 'modifier';
   extruder?: number;
+  layerRanges?: Array<{ minZ: number; maxZ: number; extruder?: number }>;
   paintColor?: Record<number, number>;
   paintSupport?: Record<number, number>;
   paintSeam?: Record<number, number>;
@@ -108,10 +109,11 @@ export interface SlicerViewportProps {
   plates?: ViewportPlateInfo[];
   activePlateId?: string;
   onSelectPlate?: (plateId: string) => void;
-  onMoveStlToPlate?: (stlId: string, plateId: string) => void;
+  onMoveStlToPlate?: (stlId: string | string[], plateId: string) => void;
   stlItems: StudioStlItem[];
   selectedId: string | null;
-  onSelectId: (id: string | null) => void;
+  selectedIds?: string[];
+  onSelectId: (id: string | null, opts?: { additive?: boolean }) => void;
   gizmoTool: GizmoTool;
   arrangeSignal: number;
   layFlatSignal: number;
@@ -125,6 +127,16 @@ export interface SlicerViewportProps {
   projectFilaments?: Array<{ id: number; colorHex: string; material?: string }>;
   bedType?: string;
   primeTower?: { enabled: boolean; widthMm: number } | null;
+  primeTowers?: Array<{
+    plateId: string;
+    widthMm: number;
+    depthMm?: number;
+    heightMm: number;
+    filamentColors: string[];
+    posX: number;
+    posY: number;
+  }>;
+  onPrimeTowerMove?: (plateId: string, posX: number, posY: number) => void;
   paintConfig?: PaintToolConfig;
   showTravel?: boolean;
   showSeams?: boolean;
@@ -145,6 +157,8 @@ export interface SlicerViewportProps {
   onLayOnFace?: (id: string, faceNormalStl: [number, number, number]) => void;
   onTransformChange?: (id: string, tr: ObjectTransform) => void;
   externalTransform?: { id: string; transform: ObjectTransform; seq: number } | null;
+  externalTransforms?: { items: Array<{ id: string; transform: ObjectTransform }>; seq: number } | null;
   arrangePositions?: { seq: number; map: Record<string, { posX: number; posY: number }> } | null;
+  onContextMenuRequest?: (info: { clientX: number; clientY: number; stlId: string | null }) => void;
   onRegisterThumbnailCapture?: (fn: (() => string | null) | null) => void;
 }

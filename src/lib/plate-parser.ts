@@ -324,7 +324,11 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
   let x = 0;
   let y = 0;
   let z = 0;
+  let offsetX = 0;
+  let offsetY = 0;
+  let offsetZ = 0;
   let e = 0;
+  let retractDebt = 0;
   let feedMmS = 60;
   let currentRoleId = GCODE_OTHER_ROLE_ID; // Default untyped = Other/Purge (NEVER Gap infill!)
   let currentToolId = 0;
@@ -372,6 +376,7 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
     sz: number,
     sx1: number,
     sy1: number,
+    sz1: number,
     roleId: number,
     toolId: number,
     spd: number,
@@ -386,7 +391,7 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       truncated = true;
       if ((rawExtrudeIndex & 1) === 1) return;
     }
-    currentBucket.push(sx0, sy0, sz, sx1, sy1, sz);
+    currentBucket.push(sx0, sy0, sz, sx1, sy1, sz1);
     currentRoles.push(roleId);
     currentTools.push(toolId);
     currentSpeeds.push(spd);
@@ -405,6 +410,7 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       pendZ,
       pendX1,
       pendY1,
+      pendZ,
       pendRole,
       pendTool,
       pendSpeed,
@@ -588,9 +594,10 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       continue;
     }
 
-    // Track tool changes (T0..T15)
-    if (/^T(\d+)$/i.test(raw)) {
-      const tIdx = parseInt(raw.slice(1), 10);
+    // Track tool changes (T0..T15 or Bambu M620 S<n>A)
+    const bambuToolMatch = /^M620\s+S(\d+)A?\b/i.exec(raw);
+    if (/^T(\d+)$/i.test(raw) || bambuToolMatch) {
+      const tIdx = parseInt(bambuToolMatch ? bambuToolMatch[1] : raw.slice(1), 10);
       if (tIdx >= 0 && tIdx < 16) {
         if (tIdx !== currentToolId && lastLayerZ >= 0) {
           if (z > lastLayerZ + 0.01) {
@@ -645,27 +652,42 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       continue;
     }
     if (raw.startsWith('G92')) {
-      const mE = /E([-+]?\d*\.?\d+)/i.exec(raw);
+      const mX = /\bX([-+]?\d*\.?\d+)/i.exec(raw);
+      const mY = /\bY([-+]?\d*\.?\d+)/i.exec(raw);
+      const mZ = /\bZ([-+]?\d*\.?\d+)/i.exec(raw);
+      const mE = /\bE([-+]?\d*\.?\d+)/i.exec(raw);
+      if (mX) offsetX = x - Number(mX[1]);
+      if (mY) offsetY = y - Number(mY[1]);
+      if (mZ) offsetZ = z - Number(mZ[1]);
       if (mE) e = Number(mE[1]);
       continue;
     }
 
-    if (!raw.startsWith('G0 ') && !raw.startsWith('G1 ')) continue;
+    const isLinear =
+      raw.startsWith('G0 ') || raw.startsWith('G1 ') || raw.startsWith('G00 ') || raw.startsWith('G01 ');
+    const isArc =
+      raw.startsWith('G2 ') || raw.startsWith('G3 ') || raw.startsWith('G02 ') || raw.startsWith('G03 ');
+    if (!isLinear && !isArc) continue;
+    const isCw = raw.startsWith('G2 ') || raw.startsWith('G02 ');
 
     let nx = x;
     let ny = y;
     let nz = z;
     let ne = e;
     let hasE = false;
+    let iOff = 0;
+    let jOff = 0;
 
     const parts = raw.split(/\s+/);
     for (let p = 1; p < parts.length; p++) {
       const code = parts[p][0]?.toUpperCase();
       const val = Number(parts[p].slice(1));
       if (!Number.isFinite(val)) continue;
-      if (code === 'X') nx = absPos ? val : x + val;
-      else if (code === 'Y') ny = absPos ? val : y + val;
-      else if (code === 'Z') nz = absPos ? val : z + val;
+      if (code === 'X') nx = absPos ? val + offsetX : x + val;
+      else if (code === 'Y') ny = absPos ? val + offsetY : y + val;
+      else if (code === 'Z') nz = absPos ? val + offsetZ : z + val;
+      else if (code === 'I') iOff = val;
+      else if (code === 'J') jOff = val;
       else if (code === 'F' && val > 0) feedMmS = val / 60;
       else if (code === 'E') {
         hasE = true;
@@ -674,13 +696,101 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
     }
 
     const dE = hasE ? ne - e : 0;
+    let depositedE = 0;
+    if (dE < 0) {
+      retractDebt -= dE;
+    } else if (dE > 0) {
+      depositedE = Math.max(0, dE - retractDebt);
+      retractDebt = Math.max(0, retractDebt - dE);
+    }
     const movedXY = nx !== x || ny !== y;
-    const extruding = hasE && dE > 1e-6 && movedXY;
+    const arcRadius = isArc ? Math.hypot(iOff, jOff) : 0;
+    const isFullCircle = isArc && !movedXY && arcRadius > 1e-6;
+    const movedXYZ = movedXY || nz !== z || isFullCircle;
+    const extruding = hasE && depositedE > 1e-6 && movedXYZ;
 
     // Retraction marker (negative dE)
     if (hasE && dE < -0.15 && lastLayerZ >= 0 && currentRetracts.length < 1800) {
       flushPending();
       currentRetracts.push(x, y, z);
+    }
+
+    if (extruding && isArc && arcRadius > 1e-6) {
+      if (!seenLayerChangeMarker && nz > lastLayerZ + 0.01) {
+        flushLayer(i - 1);
+        resetLayerState(i, nz);
+      } else if (lastLayerZ < 0) {
+        lastLayerZ = nz;
+      }
+      if (!wasExtruding && currentRoleId === 0 && currentSeams.length < 900) {
+        currentSeams.push(x, y, z);
+      }
+      wasExtruding = true;
+      flushPending();
+
+      const cx = x + iOff;
+      const cy = y + jOff;
+      const TWO_PI = Math.PI * 2;
+      const a0 = Math.atan2(y - cy, x - cx);
+      const a1 = Math.atan2(ny - cy, nx - cx);
+      let sweep = isFullCircle ? TWO_PI : isCw ? ((a0 - a1) % TWO_PI + TWO_PI) % TWO_PI : ((a1 - a0) % TWO_PI + TWO_PI) % TWO_PI;
+      if (sweep <= 1e-9) sweep = TWO_PI;
+      const signedSweep = isCw ? -sweep : sweep;
+      const arcLen = Math.hypot(arcRadius * sweep, nz - z);
+      const dtSec = arcLen / Math.max(5, feedMmS);
+      const flowMm3S = Math.min(45, (depositedE * FILAMENT_AREA_MM2) / Math.max(0.0005, dtSec));
+      currentLayerSec += dtSec;
+      if (currentRoleId <= 9) currentLayerHasObj = true;
+      else if (currentRoleId === 10 || currentRoleId === 11) currentLayerHasSup = true;
+
+      const stepAngle = Math.max(0.05, 2 * Math.acos(Math.max(-1, 1 - 0.05 / Math.max(0.06, arcRadius))));
+      const steps = Math.max(4, Math.min(96, Math.ceil(sweep / stepAngle)));
+      let px = x;
+      let py = y;
+      let pz = z;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const ang = a0 + signedSweep * t;
+        const qx = s === steps ? nx : cx + Math.cos(ang) * arcRadius;
+        const qy = s === steps ? ny : cy + Math.sin(ang) * arcRadius;
+        const qz = z + (nz - z) * t;
+        pushVisualSegment(
+          px,
+          py,
+          pz,
+          qx,
+          qy,
+          qz,
+          currentRoleId,
+          currentToolId,
+          feedMmS,
+          flowMm3S,
+          currentTempC,
+          currentFanPct,
+          currentWidthMm,
+        );
+        minX = Math.min(minX, px, qx);
+        maxX = Math.max(maxX, px, qx);
+        minY = Math.min(minY, py, qy);
+        maxY = Math.max(maxY, py, qy);
+        maxZ = Math.max(maxZ, pz, qz);
+        if (currentRoleId <= 9) {
+          objMinX = Math.min(objMinX, px, qx);
+          objMaxX = Math.max(objMaxX, px, qx);
+          objMinY = Math.min(objMinY, py, qy);
+          objMaxY = Math.max(objMaxY, py, qy);
+          objMaxZ = Math.max(objMaxZ, pz, qz);
+        }
+        px = qx;
+        py = qy;
+        pz = qz;
+      }
+      rawExtrudeIndex++;
+      x = nx;
+      y = ny;
+      z = nz;
+      e = ne;
+      continue;
     }
 
     if (extruding) {
@@ -692,13 +802,13 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       }
       // Seam detection: first extrusion start of an outer wall loop after travel/retract
       if (!wasExtruding && currentRoleId === 0 && currentSeams.length < 900) {
-        currentSeams.push(x, y, nz);
+        currentSeams.push(x, y, z);
       }
       wasExtruding = true;
 
-      const dist = Math.hypot(nx - x, ny - y);
+      const dist = Math.hypot(nx - x, ny - y, nz - z);
       const dtSec = dist / Math.max(5, feedMmS);
-      const flowMm3S = Math.min(45, (dE * FILAMENT_AREA_MM2) / Math.max(0.0005, dtSec));
+      const flowMm3S = Math.min(45, (depositedE * FILAMENT_AREA_MM2) / Math.max(0.0005, dtSec));
       currentLayerSec += dtSec;
       if (currentRoleId <= 9) {
         currentLayerHasObj = true;
@@ -720,14 +830,16 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
         currentRoleId === 6;
       const segMinMm = isShellRole ? shellMinSegMm : nonShellMinSegMm;
 
-      if (segMinMm <= 0) {
+      // Non-planar micro-segments must retain their Z profile through decimation.
+      if (segMinMm <= 0 || nz !== z) {
         flushPending();
         pushVisualSegment(
           x,
           y,
-          nz,
+          z,
           nx,
           ny,
+          nz,
           currentRoleId,
           currentToolId,
           feedMmS,
@@ -741,7 +853,7 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
           pendActive &&
           pendRole === currentRoleId &&
           pendTool === currentToolId &&
-          Math.abs(pendZ - nz) <= 0.01 &&
+          pendZ === z &&
           Math.abs(pendWidth - currentWidthMm) <= 0.06 &&
           Math.hypot(x - pendX1, y - pendY1) <= 0.05;
         if (canMerge) {
@@ -786,6 +898,7 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
               nz,
               nx,
               ny,
+              nz,
               currentRoleId,
               currentToolId,
               feedMmS,
@@ -831,22 +944,22 @@ export function parseGcodeText(text: string, maxSegments: number): GcodeParseRes
       maxX = Math.max(maxX, x, nx);
       minY = Math.min(minY, y, ny);
       maxY = Math.max(maxY, y, ny);
-      if (nz > maxZ) maxZ = nz;
+      maxZ = Math.max(maxZ, z, nz);
       if (currentRoleId <= 9) {
         objMinX = Math.min(objMinX, x, nx);
         objMaxX = Math.max(objMaxX, x, nx);
         objMinY = Math.min(objMinY, y, ny);
         objMaxY = Math.max(objMaxY, y, ny);
-        if (nz > objMaxZ) objMaxZ = nz;
+        objMaxZ = Math.max(objMaxZ, z, nz);
       }
-    } else if (movedXY && lastLayerZ >= 0) {
+    } else if (movedXYZ && lastLayerZ >= 0) {
       flushPending();
       wasExtruding = false;
-      const dtTravel = Math.hypot(nx - x, ny - y) / Math.max(15, feedMmS);
+      const dtTravel = Math.hypot(nx - x, ny - y, nz - z) / Math.max(15, feedMmS);
       travelSec += dtTravel;
       currentLayerSec += dtTravel;
       if (currentTravel.length < 3000) {
-        currentTravel.push(x, y, nz, nx, ny, nz);
+        currentTravel.push(x, y, z, nx, ny, nz);
       }
     }
 

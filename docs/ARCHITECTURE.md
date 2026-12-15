@@ -1,6 +1,7 @@
 # ARCHITECTURE.md — PrintFarm Frontend
 
 ## 1. Cấu trúc mã nguồn (`src/`)
+- **Phase 12 Preview geometry (2026-12-13):** `lib/plate-parser.ts` keeps both XYZ endpoint heights, XYZ motion metrics and non-planar micro-segments. Existing six-float segment buffers and renderer contracts are unchanged. Arc/dialect compatibility remains pending; Preview is not the canonical quality analyzer. See [backend Phase 12 checkpoint](../../backend/docs/PHASE12_IMPLEMENTATION.md).
 - `styles/app.css`: Tailwind CSS v4 + shadcn/ui semantic tokens (`@theme inline`) map theo bảng màu OKLCH Carbon-Graphite (Dark/Light) trong [DESIGN.md](../DESIGN.md).
 - `motion/`: Module chuyển động **CAD Precision Motion** độc lập hoàn toàn (`0` dependency nội bộ app — copy nguyên thư mục mang sang bất kỳ dự án React/Vite/Next/HTML nào): `cad-motion.css` (keyframes GPU-friendly + `.cad-skeleton` + `prefers-reduced-motion`), `cad-motion.tokens.ts` (`cadMotion`, `CAD_DURATION_MS`, `CAD_EASING`, `cadDelay`, `cadStagger`, `cadDuration`, `cadBracketOffset`, `cadCx`), `cad-motion.primitives.tsx` (`CadReveal`, `CadShimmer`), `cad-motion.spec.ts`, `index.ts` và `README.md`.
 - `data/`: Hợp đồng schema FFF dùng chung (`slicer-schema.types.ts`, `slicer-schema.json`) và **Brand Preset Pack Registry** (`presets/preset.types.ts`, `presets/elegoo.presets.ts`/`.json`, `presets/anycubic.presets.ts`, `presets/bambu.presets.ts`, `presets/index.ts`) — bóc tách hoàn toàn tầng dữ liệu thuần khỏi React UI, mở rộng hãng máy mới chỉ cần thêm `<brand>.presets.ts` dùng chung factory `createBrandPresetPack(...)`.

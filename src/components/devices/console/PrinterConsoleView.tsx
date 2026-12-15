@@ -261,12 +261,13 @@ export function PrinterConsoleView({ printerId, liveOverride, userRole, onBack, 
     if (refreshFleet) setBusy(true);
     try {
       await fn();
+      void load();
       if (refreshFleet) {
-        await load();
         onChanged();
       }
     } catch (err) {
       setError((err as Error).message);
+      void load();
     } finally {
       if (refreshFleet) setBusy(false);
     }
@@ -297,6 +298,8 @@ export function PrinterConsoleView({ printerId, liveOverride, userRole, onBack, 
   const hasCalibration = caps ? caps.calibration : true;
   const hasSpeedMode = caps ? caps.speedMode : true;
   const hasChamberSensor = caps ? caps.chamberSensor : true;
+  const hasHome = caps ? caps.home : true;
+  const hasAxisJog = caps ? (caps.axisJog ?? true) : true;
   const maxNozzleTemp = specs?.thermalLimits.maxNozzleTemp ?? 300;
   const maxBedTemp = specs?.thermalLimits.maxBedTemp ?? 110;
   const maxChamberTemp = specs?.thermalLimits.maxChamberTemp ?? 0;
@@ -351,9 +354,11 @@ export function PrinterConsoleView({ printerId, liveOverride, userRole, onBack, 
         : totalSlots > 1
           ? `ACE Pro (${totalSlots} ${bi('Khe', 'Slots')})`
           : bi('Đầu đùn Anycubic (1 Khe)', 'Anycubic Extruder (1 Slot)')
-      : totalSlots > 1
-        ? `Canvas / AMS (${totalSlots} ${bi('Khe', 'Slots')})`
-        : bi('Cuộn Elegoo (1 Khe)', 'Elegoo Spool (1 Slot)');
+      : printer?.brand === 'flashforge'
+        ? `Creator 5 Toolchanger (${totalSlots} ${bi('Đầu in', 'Tools')})`
+        : totalSlots > 1
+          ? `Canvas / AMS (${totalSlots} ${bi('Khe', 'Slots')})`
+          : bi('Cuộn Elegoo (1 Khe)', 'Elegoo Spool (1 Slot)');
 
   const buildPolyline = (key: 'nozzle' | 'bed') => {
     if (history.length < 2) return '';
@@ -866,6 +871,8 @@ export function PrinterConsoleView({ printerId, liveOverride, userRole, onBack, 
             maxChamberTemp={maxChamberTemp}
             hasChamberSensor={hasChamberSensor}
             hasFilamentLoadUnload={hasFilamentLoadUnload}
+            hasHome={hasHome}
+            hasAxisJog={hasAxisJog}
             nozzleInput={nozzleInput}
             bedInput={bedInput}
             chamberInput={chamberInput}

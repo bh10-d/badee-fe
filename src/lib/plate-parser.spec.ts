@@ -3,6 +3,44 @@ import { parseGcodeText, parseStlBuffer } from './plate-parser';
 import { createPrimitiveStl, encodePositionsToBinaryStl } from './stl-mesh-ops';
 
 describe('plate-parser', () => {
+  it('preserves non-planar endpoints, nominal layers and XYZ motion metrics', () => {
+    const parsed = parseGcodeText(
+      [
+        'M83',
+        ';LAYER_CHANGE',
+        ';Z:0.2',
+        ';TYPE:Outer wall',
+        'G0 X0 Y0 Z3 F600',
+        'G1 X4 Z0 E1 F600',
+        'G1 Z3 E1 F600',
+        'G0 Z4 F1200',
+      ].join('\n'),
+      1000,
+    );
+    expect(parsed.layers).toHaveLength(1);
+    expect(Array.from(parsed.layers[0])).toEqual([0, 0, 3, 4, 0, 0, 4, 0, 0, 4, 0, 3]);
+    expect(parsed.layerZ).toEqual([0.2]);
+    expect(parsed.sizeMm.z).toBe(3);
+    expect(parsed.featureStats.find((s) => s.roleId === 0)?.lengthMm).toBeCloseTo(8);
+    expect(parsed.featureStats.find((s) => s.roleId === 0)?.estimatedSec).toBe(Math.round(0.8));
+    expect(parsed.layerFlows[0][0]).toBeCloseTo((Math.PI * (1.75 / 2) ** 2) / 0.5);
+    expect(Array.from(parsed.travelLayers[0]).slice(-6)).toEqual([4, 0, 3, 4, 0, 4]);
+    expect(Array.from(parsed.seamPoints[0])).toEqual([0, 0, 3]);
+  });
+
+  it('retains ascending and descending Z micro-segments when preview decimates', () => {
+    const lines = ['M83', ';LAYER_CHANGE', ';Z:0.2', ';TYPE:Outer wall', 'G0 X0 Y0 Z0.2'];
+    for (let i = 1; i <= 200; i++) lines.push(`G1 X${i / 100} Z${i % 2 ? 0.3 : 0.2} E0.01 F600`);
+    const parsed = parseGcodeText(lines.join('\n'), 100);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.layers).toHaveLength(1);
+    expect(parsed.totalSegments).toBe(200);
+    for (let i = 0; i < 200; i++) {
+      expect(parsed.layers[0][i * 6 + 2]).toBeCloseTo(i % 2 ? 0.3 : 0.2);
+      expect(parsed.layers[0][i * 6 + 5]).toBeCloseTo(i % 2 ? 0.2 : 0.3);
+    }
+  });
+
   it('parses binary STL dimensions, triangle count, and positive PLA mass estimate', () => {
     const positions = createPrimitiveStl('cube', 20);
     const buf = encodePositionsToBinaryStl(positions);
@@ -138,5 +176,31 @@ describe('plate-parser', () => {
     expect(renderedOuter).toBe(80);
     expect(renderedInner).toBe(80);
     expect(maxInnerWidth).toBeCloseTo(0.62, 2);
+  });
+
+  it('Gate 1 parity: tessellates G2/G3 helical arcs, honors G92 XYZ offsets, and tracks retract debt on moving unretraction', () => {
+    const gcode = [
+      'G90',
+      'M83',
+      ';LAYER_CHANGE',
+      ';Z:0.2',
+      ';TYPE:Outer wall',
+      'G0 X10 Y0 Z0.2 F6000',
+      // Retract 0.8mm, then moving-unretract 0.5mm (still in debt -> MUST NOT extrude!)
+      'G1 E-0.8 F1800',
+      'G1 X12 Y0 E0.5 F1800',
+      // Pay remaining 0.3mm debt + deposit 0.2mm over a helical G3 semicircle from (12,0) around center (2,0) -> (-8,0), Z 0.2 -> 0.6
+      'G3 X-8 Y0 I-10 J0 Z0.6 E0.5 F1800',
+      // G92 X0 Y0 sets offset (-8, 0); subsequent G1 X10 moves to world X=2
+      'G92 X0 Y0',
+      'G1 X10 Y0 Z0.6 E0.4 F1800',
+    ].join('\n');
+
+    const parsed = parseGcodeText(gcode, 500);
+    expect(parsed.totalSegments).toBeGreaterThan(4); // tessellated arc + linear move
+    // World Y spans [0, +10] (top of semicircle cardinal extremum!), X spans [-8, 12] -> sizeX=20, sizeY=10
+    expect(parsed.sizeMm.y).toBeGreaterThan(9.5);
+    expect(parsed.sizeMm.x).toBeGreaterThan(19.5);
+    expect(parsed.sizeMm.z).toBeCloseTo(0.6, 2);
   });
 });

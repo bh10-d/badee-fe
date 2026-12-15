@@ -3,12 +3,14 @@ import {
   ExternalLink,
   FolderDown,
   Pencil,
+  Plus,
   RotateCcw,
   Ruler,
   Save,
   Search,
   Share2,
   ShieldCheck,
+  Trash2,
   Type,
   X,
 } from 'lucide-react';
@@ -258,6 +260,8 @@ export function SlicerStudioView({
   const [enablePrimeTower, setEnablePrimeTower] = useState<boolean>(true);
   const [primeTowerWidthMm, setPrimeTowerWidthMm] = useState<number>(35);
   const [primeVolumeMm3, setPrimeVolumeMm3] = useState<number>(45);
+  const [primeTowerPositions, setPrimeTowerPositions] = useState<Record<string, { posX: number; posY: number }>>({});
+  const [plateExtraFilamentIds, setPlateExtraFilamentIds] = useState<Record<string, number[]>>({});
   const [flushIntoInfill, setFlushIntoInfill] = useState<boolean>(false);
   const [flushIntoSupport, setFlushIntoSupport] = useState<boolean>(true);
   const [flushVolumesMatrix, setFlushVolumesMatrix] = useState<number[]>([]);
@@ -307,6 +311,10 @@ export function SlicerStudioView({
   const [externalTransform, setExternalTransform] = useState<{
     id: string;
     transform: ObjectTransform;
+    seq: number;
+  } | null>(null);
+  const [externalTransforms, setExternalTransforms] = useState<{
+    items: Array<{ id: string; transform: ObjectTransform }>;
     seq: number;
   } | null>(null);
   const [cutPanelOpen, setCutPanelOpen] = useState(false);
@@ -462,6 +470,15 @@ export function SlicerStudioView({
 
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [filamentModalOpen, setFilamentModalOpen] = useState(false);
+  const [editingFilamentSlotIdx, setEditingFilamentSlotIdx] = useState<number | null>(null);
+  const [inlineFilamentCreateOpen, setInlineFilamentCreateOpen] = useState(false);
+  const [inlineFilamentName, setInlineFilamentName] = useState('');
+  const [viewportContextMenu, setViewportContextMenu] = useState<{
+    x: number;
+    y: number;
+    stlId: string | null;
+  } | null>(null);
+  const [contextCloneCount, setContextCloneCount] = useState(2);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<ProfileModalTab>('import');
   const [autoOrient, setAutoOrient] = useState(false);
@@ -490,8 +507,10 @@ export function SlicerStudioView({
   );
 
   const activeFilamentPreset = useMemo(
-    () => SLICER_PRESETS.filamentPresets.find((p) => p.name === filamentPresetName),
-    [filamentPresetName],
+    () =>
+      SLICER_PRESETS.filamentPresets.find((p) => p.name === filamentPresetName) ??
+      customPresets.filament.find((p) => p.name === filamentPresetName),
+    [filamentPresetName, customPresets.filament],
   );
 
   // Auto-save working settings draft so refreshing the browser never wipes tuned configs
@@ -524,11 +543,13 @@ export function SlicerStudioView({
 
   // Derive backend SlicerSettings payload from the 531 live ElegooSlicer parameters
   const settings = useMemo<SlicerSettings>(() => {
-    const materialCode = inferMaterialCode(
-      String(
-        filamentValues.filament_type ?? activeFilamentPreset?.filamentType ?? filamentPresetName ?? 'PLA',
-      ),
-    );
+    const typeVal =
+      typeof filamentValues.filament_type === 'string' && filamentValues.filament_type.trim()
+        ? filamentValues.filament_type.trim()
+        : activeFilamentPreset && 'filamentType' in activeFilamentPreset
+          ? activeFilamentPreset.filamentType
+          : filamentPresetName || 'PLA';
+    const materialCode = inferMaterialCode(String(typeVal));
     const nozzleRaw = numVal(filamentValues.nozzle_temperature, 210);
     const bedKey =
       plateSurface === 'textured_pei'
@@ -689,7 +710,11 @@ export function SlicerStudioView({
   }, [printerValues, basePrinterValues, brandSchemaFilter.printer]);
 
   const [stlFiles, setStlFiles] = useState<LoadedStl[]>([]);
-  const [selectedStlId, setSelectedStlId] = useState<string | null>(null);
+  const [selectedStlIds, setSelectedStlIds] = useState<string[]>([]);
+  const selectedStlId = selectedStlIds[selectedStlIds.length - 1] ?? null;
+  const setSelectedStlId = useCallback((id: string | null) => {
+    setSelectedStlIds(id ? [id] : []);
+  }, []);
   const [gizmoTool, setGizmoTool] = useState<GizmoTool>('orbit');
   const [arrangeSignal, setArrangeSignal] = useState(0);
   const layFlatSignal = 0;
@@ -727,8 +752,7 @@ export function SlicerStudioView({
     }
   };
 
-  const syncPrimarySpoolFromFilamentMap = (filMap: ParamMap, list: ProjectFilament[]): ProjectFilament[] => {
-    if (list.length === 0) return list;
+  const extractSpoolPatchFromParamMap = (filMap: ParamMap): Partial<ProjectFilament> => {
     const toFinite = (v: unknown): number | undefined => {
       const n = Number(v);
       return Number.isFinite(n) ? n : undefined;
@@ -746,14 +770,19 @@ export function SlicerStudioView({
     const flowRatio = toFinite(filMap.filament_flow_ratio);
     const maxVolSpeed = toFinite(filMap.filament_max_volumetric_speed);
     const pressureAdvance = toFinite(filMap.pressure_advance);
+    const enablePressureAdvance =
+      filMap.enable_pressure_advance !== undefined
+        ? filMap.enable_pressure_advance === true ||
+          filMap.enable_pressure_advance === 1 ||
+          filMap.enable_pressure_advance === '1'
+        : undefined;
     const matStr =
       typeof filMap.filament_type === 'string' && filMap.filament_type.trim()
         ? filMap.filament_type.trim()
-        : list[0].material;
+        : undefined;
 
-    const updated0: ProjectFilament = {
-      ...list[0],
-      material: matStr,
+    return {
+      ...(matStr ? { material: matStr } : {}),
       ...(nozzleTemp !== undefined ? { nozzleTemp } : {}),
       ...(firstNozzleTemp !== undefined ? { firstNozzleTemp } : {}),
       ...(bedTemp !== undefined ? { bedTemp } : {}),
@@ -761,6 +790,24 @@ export function SlicerStudioView({
       ...(flowRatio !== undefined ? { flowRatio } : {}),
       ...(maxVolSpeed !== undefined ? { maxVolSpeed } : {}),
       ...(pressureAdvance !== undefined ? { pressureAdvance } : {}),
+      ...(enablePressureAdvance !== undefined ? { enablePressureAdvance } : {}),
+      profileValues: { ...filMap },
+    };
+  };
+
+  const syncPrimarySpoolFromFilamentMap = (
+    filMap: ParamMap,
+    list: ProjectFilament[],
+    presetNameOverride?: string,
+  ): ProjectFilament[] => {
+    if (list.length === 0) return list;
+    const patch = extractSpoolPatchFromParamMap(filMap);
+    const resolvedPreset = presetNameOverride ?? list[0].presetName ?? filamentPresetName;
+    const updated0: ProjectFilament = {
+      ...list[0],
+      ...patch,
+      material: patch.material ?? list[0].material,
+      ...(resolvedPreset ? { presetName: resolvedPreset } : {}),
     };
     return [updated0, ...list.slice(1)];
   };
@@ -773,9 +820,35 @@ export function SlicerStudioView({
     if (found) {
       const nextFil = { ...found.values };
       setFilamentValues(nextFil);
-      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(nextFil, prev));
+      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(nextFil, prev, name));
       setSliceDirty(true);
     }
+  };
+
+  const assignSlotFilamentPreset = (slotIdx: number, presetName: string) => {
+    const found =
+      customPresets.filament.find((p) => p.name === presetName) ??
+      SLICER_PRESETS.filamentPresets.find((p) => p.name === presetName);
+    if (!found) return;
+    const filMap = { ...found.values };
+    if (slotIdx === 0) {
+      setFilamentPresetName(presetName);
+      setFilamentValues(filMap);
+    }
+    const patch = extractSpoolPatchFromParamMap(filMap);
+    setProjectFilaments((prev) =>
+      prev.map((pf, i) =>
+        i === slotIdx
+          ? {
+              ...pf,
+              ...patch,
+              presetName,
+              material: patch.material ?? pf.material,
+            }
+          : pf,
+      ),
+    );
+    setSliceDirty(true);
   };
 
   const selectMachinePreset = (name: string) => {
@@ -817,10 +890,22 @@ export function SlicerStudioView({
     }
   };
 
-  const handleSaveCustomPreset = (scope: ProfileScope | 'bundle', name: string) => {
+  const handleSaveCustomPreset = (
+    scope: ProfileScope | 'bundle',
+    name: string,
+    overrideValues?: ParamMap,
+    targetSlotIdx?: number | null,
+  ) => {
     const trimmed = name.trim();
     if (!trimmed) return;
     const now = Date.now();
+    const filValsToSave =
+      scope === 'filament' && overrideValues ? { ...overrideValues } : { ...filamentValues };
+    const procValsToSave =
+      scope === 'process' && overrideValues ? { ...overrideValues } : { ...processValues };
+    const printerValsToSave =
+      scope === 'printer' && overrideValues ? { ...overrideValues } : { ...printerValues };
+
     const upsert = (list: SavedCustomPreset[], sc: ProfileScope, vals: ParamMap, baseName: string) => {
       const idx = list.findIndex((p) => p.name === trimmed);
       const entry: SavedCustomPreset = {
@@ -839,15 +924,15 @@ export function SlicerStudioView({
       const next: CustomPresetStore = {
         process:
           scope === 'process' || scope === 'bundle'
-            ? upsert(prev.process, 'process', processValues, processPresetName)
+            ? upsert(prev.process, 'process', procValsToSave, processPresetName)
             : prev.process,
         filament:
           scope === 'filament' || scope === 'bundle'
-            ? upsert(prev.filament, 'filament', filamentValues, filamentPresetName)
+            ? upsert(prev.filament, 'filament', filValsToSave, filamentPresetName)
             : prev.filament,
         printer:
           scope === 'printer' || scope === 'bundle'
-            ? upsert(prev.printer, 'printer', printerValues, machinePresetName)
+            ? upsert(prev.printer, 'printer', printerValsToSave, machinePresetName)
             : prev.printer,
       };
       saveCustomPresets(next);
@@ -855,7 +940,19 @@ export function SlicerStudioView({
     });
 
     if (scope === 'process' || scope === 'bundle') setProcessPresetName(trimmed);
-    if (scope === 'filament' || scope === 'bundle') setFilamentPresetName(trimmed);
+    if (scope === 'filament' || scope === 'bundle') {
+      if (targetSlotIdx !== undefined && targetSlotIdx !== null && targetSlotIdx > 0) {
+        setProjectFilaments((prev) =>
+          prev.map((pf, idx) =>
+            idx === targetSlotIdx ? { ...pf, presetName: trimmed, profileValues: filValsToSave } : pf,
+          ),
+        );
+      } else {
+        setFilamentPresetName(trimmed);
+        setFilamentValues(filValsToSave);
+        setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(filValsToSave, prev, trimmed));
+      }
+    }
     if (scope === 'printer' || scope === 'bundle') setMachinePresetName(trimmed);
 
     // Persist to Backend PostgreSQL PrintConfigModule
@@ -864,13 +961,13 @@ export function SlicerStudioView({
     const persistTargets: Array<{ sc: 'machine' | 'filament' | 'process'; vals: ParamMap; base: string }> =
       [];
     if (scope === 'process' || scope === 'bundle') {
-      persistTargets.push({ sc: 'process', vals: processValues, base: processPresetName });
+      persistTargets.push({ sc: 'process', vals: procValsToSave, base: processPresetName });
     }
     if (scope === 'filament' || scope === 'bundle') {
-      persistTargets.push({ sc: 'filament', vals: filamentValues, base: filamentPresetName });
+      persistTargets.push({ sc: 'filament', vals: filValsToSave, base: filamentPresetName });
     }
     if (scope === 'printer' || scope === 'bundle') {
-      persistTargets.push({ sc: 'machine', vals: printerValues, base: machinePresetName });
+      persistTargets.push({ sc: 'machine', vals: printerValsToSave, base: machinePresetName });
     }
     for (const t of persistTargets) {
       void api
@@ -1108,15 +1205,17 @@ export function SlicerStudioView({
       setProcessValues({ ...defaults.process.values });
     }
 
+    const isCustomFil = customPresets.filament.some((f) => f.name === filamentPresetName);
     if (
       defaults.filament &&
+      !isCustomFil &&
       ((curFil && curFil.brand !== targetBrand) ||
         (printerModelSwitched && filamentPresetName !== defaults.filament.name))
     ) {
       const nextFil = { ...defaults.filament.values };
       setFilamentPresetName(defaults.filament.name);
       setFilamentValues(nextFil);
-      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(nextFil, prev));
+      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(nextFil, prev, defaults.filament?.name));
     }
   }, [
     selectedPrinter?.id,
@@ -1186,7 +1285,7 @@ export function SlicerStudioView({
       pushUndoSnapshot();
       setStlFiles((prev) => prev.filter((x) => x.id !== id));
       setPlates((prev) => prev.map((p) => ({ ...p, stlIds: p.stlIds.filter((x) => x !== id) })));
-      if (selectedStlId === id) setSelectedStlId(null);
+      setSelectedStlIds((prev) => prev.filter((x) => x !== id));
       setSliceDirty(true);
       setNotice(
         bi(
@@ -1195,15 +1294,32 @@ export function SlicerStudioView({
         ),
       );
     },
-    [stlFiles, selectedStlId, pushUndoSnapshot, bi],
+    [stlFiles, pushUndoSnapshot, bi],
   );
 
   const handleRemoveSelected = useCallback(() => {
-    if (!selectedStlId) return;
-    handleDeleteObjectById(selectedStlId);
-  }, [selectedStlId, handleDeleteObjectById]);
+    if (selectedStlIds.length === 0) return;
+    if (selectedStlIds.length === 1) {
+      handleDeleteObjectById(selectedStlIds[0]);
+      return;
+    }
+    const delSet = new Set(selectedStlIds);
+    const count = stlFiles.filter((x) => delSet.has(x.id)).length;
+    if (count === 0) return;
+    pushUndoSnapshot();
+    setStlFiles((prev) => prev.filter((x) => !delSet.has(x.id)));
+    setPlates((prev) => prev.map((p) => ({ ...p, stlIds: p.stlIds.filter((x) => !delSet.has(x)) })));
+    setSelectedStlIds([]);
+    setSliceDirty(true);
+    setNotice(
+      bi(
+        `Đã xóa ${count} vật thể đang chọn. Bấm Ctrl+Z để hoàn tác.`,
+        `Deleted ${count} selected objects. Press Ctrl+Z to undo.`,
+      ),
+    );
+  }, [selectedStlIds, stlFiles, handleDeleteObjectById, pushUndoSnapshot, bi]);
 
-  // Keyboard shortcuts (M=Move, R=Rotate, S=Scale, F=Lay on Face, N=Color Paint, Del/Backspace=Delete, 1..9=Assign Filament, Ctrl+Z/Y=Undo/Redo)
+  // Keyboard shortcuts (M=Move, R=Rotate, S=Scale, F=Lay on Face, N=Color Paint, Ctrl+A=Select All, Del/Backspace=Delete, 1..9=Assign Filament, Ctrl+Z/Y=Undo/Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -1226,6 +1342,14 @@ export function SlicerStudioView({
       ) {
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        const activePl = plates.find((p) => p.id === activePlateId) ?? plates[0];
+        if (activePl && activePl.stlIds.length > 0) {
+          setSelectedStlIds([...activePl.stlIds]);
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -1238,8 +1362,12 @@ export function SlicerStudioView({
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === 'escape') setGizmoTool('orbit');
-      else if (k === 'm') setGizmoTool('translate');
+      if (k === 'escape') {
+        if (viewportContextMenu) setViewportContextMenu(null);
+        else if (inlineFilamentCreateOpen) setInlineFilamentCreateOpen(false);
+        else if (gizmoTool !== 'orbit') setGizmoTool('orbit');
+        else setSelectedStlIds([]);
+      } else if (k === 'm') setGizmoTool('translate');
       else if (k === 'r') setGizmoTool('rotate');
       else if (k === 's') setGizmoTool('scale');
       else if (k === 'f' && selectedStlId) setGizmoTool((t) => (t === 'lay_face' ? 'orbit' : 'lay_face'));
@@ -1250,14 +1378,14 @@ export function SlicerStudioView({
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
-        selectedStlId
+        selectedStlIds.length > 0
       ) {
         e.preventDefault();
         handleRemoveSelected();
-      } else if (/^[1-9]$/.test(k) && selectedStlId) {
+      } else if (/^[1-9]$/.test(k) && selectedStlIds.length > 0) {
         const idx = Number(k);
         if (idx <= projectFilaments.length) {
-          assignExtruderToObject(selectedStlId, idx);
+          assignExtruderToObjects(selectedStlIds, idx);
         }
       }
     };
@@ -1266,6 +1394,10 @@ export function SlicerStudioView({
   }, [
     stageMode,
     selectedStlId,
+    selectedStlIds,
+    gizmoTool,
+    plates,
+    activePlateId,
     printerModalOpen,
     filamentModalOpen,
     profileModalOpen,
@@ -1300,7 +1432,7 @@ export function SlicerStudioView({
             setGcodeParsed(parsed);
             setPreviewMinLayer(1);
             setPreviewLayer(parsed.layers.length);
-            if (parsed.filamentUsage && parsed.filamentUsage.length > 1) {
+            if ((parsed.filamentUsage && parsed.filamentUsage.length > 1) || updated.settings?.enablePrimeTower) {
               setColorScheme('filament');
             }
             setStageMode('preview');
@@ -1396,6 +1528,96 @@ export function SlicerStudioView({
     }));
   };
 
+  const nudgeSelectedObjects = (dx: number, dy: number, dz: number) => {
+    if (selectedStlIds.length === 0) return;
+    const selectedSet = new Set(selectedStlIds);
+    const items: Array<{ id: string; transform: ObjectTransform }> = [];
+    setObjectTransforms((prev) => {
+      const nextMap = { ...prev };
+      for (const stl of stlFiles) {
+        if (!selectedSet.has(stl.id)) continue;
+        const base = prev[stl.id] ??
+          stl.initialTransform ?? {
+            posX: 0,
+            posY: 0,
+            posZ: Number((stl.parsed.sizeMm.z / 2).toFixed(2)),
+            rotX: 0,
+            rotY: 0,
+            rotZ: 0,
+            scaleX: 100,
+            scaleY: 100,
+            scaleZ: 100,
+          };
+        const updated: ObjectTransform = {
+          ...base,
+          posX: Number((base.posX + dx).toFixed(2)),
+          posY: Number((base.posY + dy).toFixed(2)),
+          posZ: Math.max(
+            Number(((stl.parsed.sizeMm.z * (base.scaleZ / 100)) / 2).toFixed(2)),
+            Number((base.posZ + dz).toFixed(2)),
+          ),
+        };
+        nextMap[stl.id] = updated;
+        items.push({ id: stl.id, transform: updated });
+      }
+      return nextMap;
+    });
+    if (items.length > 0) {
+      const primary = items.find((i) => i.id === selectedStlId) ?? items[items.length - 1];
+      setSelectedTransform(primary.transform);
+      setExternalTransforms((prev) => ({ items, seq: (prev?.seq ?? 0) + 1 }));
+      setSliceDirty(true);
+    }
+  };
+
+  const rotateSelectedObjectsZ = (deltaDeg: number) => {
+    if (selectedStlIds.length === 0) return;
+    const selectedSet = new Set(selectedStlIds);
+    const targets = stlFiles.filter((s) => selectedSet.has(s.id));
+    if (targets.length === 0) return;
+    const getBase = (stl: LoadedStl): ObjectTransform =>
+      objectTransforms[stl.id] ??
+      stl.initialTransform ?? {
+        posX: 0,
+        posY: 0,
+        posZ: Number((stl.parsed.sizeMm.z / 2).toFixed(2)),
+        rotX: 0,
+        rotY: 0,
+        rotZ: 0,
+        scaleX: 100,
+        scaleY: 100,
+        scaleZ: 100,
+      };
+    const bases = targets.map((s) => ({ id: s.id, base: getBase(s) }));
+    const cx = bases.reduce((acc, b) => acc + b.base.posX, 0) / bases.length;
+    const cy = bases.reduce((acc, b) => acc + b.base.posY, 0) / bases.length;
+    const rad = (deltaDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const items: Array<{ id: string; transform: ObjectTransform }> = bases.map(({ id, base }) => {
+      const rx = base.posX - cx;
+      const ry = base.posY - cy;
+      return {
+        id,
+        transform: {
+          ...base,
+          posX: Number((cx + rx * cos - ry * sin).toFixed(2)),
+          posY: Number((cy + rx * sin + ry * cos).toFixed(2)),
+          rotZ: Number((((base.rotZ + deltaDeg + 180) % 360 + 360) % 360 - 180).toFixed(2)),
+        },
+      };
+    });
+    setObjectTransforms((prev) => {
+      const nextMap = { ...prev };
+      for (const item of items) nextMap[item.id] = item.transform;
+      return nextMap;
+    });
+    const primary = items.find((i) => i.id === selectedStlId) ?? items[items.length - 1];
+    if (primary) setSelectedTransform(primary.transform);
+    setExternalTransforms((prev) => ({ items, seq: (prev?.seq ?? 0) + 1 }));
+    setSliceDirty(true);
+  };
+
   const slicedGcodeLines = useMemo(() => (slicedGcode ? slicedGcode.text.split(/\r?\n/) : []), [slicedGcode]);
 
   const loadedGcodeStamp = useMemo(
@@ -1465,15 +1687,57 @@ export function SlicerStudioView({
     [preCheckDiagnostics],
   );
 
-  const handleMoveStlToPlate = (stlId: string, targetPlateId: string) => {
+  const handleSelectStl = useCallback(
+    (id: string | null, opts?: { additive?: boolean; range?: boolean }) => {
+      if (!id) {
+        setSelectedStlIds([]);
+        return;
+      }
+      const owner = plates.find((p) => p.stlIds.includes(id));
+      if (owner && owner.id !== activePlate?.id) {
+        setActivePlateId(owner.id);
+        setSelectedStlIds([id]);
+        return;
+      }
+      if (opts?.range && selectedStlId) {
+        const ordered = plateStlFiles.map((f) => f.id);
+        const a = ordered.indexOf(selectedStlId);
+        const b = ordered.indexOf(id);
+        if (a >= 0 && b >= 0) {
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          setSelectedStlIds(ordered.slice(lo, hi + 1));
+          return;
+        }
+      }
+      if (opts?.additive) {
+        setSelectedStlIds((prev) =>
+          prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+        );
+        return;
+      }
+      setSelectedStlIds([id]);
+    },
+    [plates, activePlate?.id, selectedStlId, plateStlFiles],
+  );
+
+  const handleMoveStlToPlate = (stlIdOrIds: string | string[], targetPlateId: string) => {
+    const ids = Array.isArray(stlIdOrIds) ? stlIdOrIds : [stlIdOrIds];
+    const idSet = new Set(ids);
     setPlates((prev) => {
-      const currentOwner = prev.find((p) => p.stlIds.includes(stlId));
-      if (!currentOwner || currentOwner.id === targetPlateId) return prev;
-      return prev.map((p) => {
-        if (p.id === currentOwner.id) return { ...p, stlIds: p.stlIds.filter((id) => id !== stlId) };
-        if (p.id === targetPlateId) return { ...p, stlIds: [...p.stlIds, stlId] };
-        return p;
+      const targetExists = prev.some((p) => p.id === targetPlateId);
+      if (!targetExists) return prev;
+      let changed = false;
+      const next = prev.map((p) => {
+        if (p.id === targetPlateId) {
+          const toAdd = ids.filter((id) => !p.stlIds.includes(id));
+          if (toAdd.length > 0) changed = true;
+          return toAdd.length > 0 ? { ...p, stlIds: [...p.stlIds, ...toAdd] } : p;
+        }
+        const filtered = p.stlIds.filter((id) => !idSet.has(id));
+        if (filtered.length !== p.stlIds.length) changed = true;
+        return filtered.length !== p.stlIds.length ? { ...p, stlIds: filtered } : p;
       });
+      return changed ? next : prev;
     });
     setActivePlateId(targetPlateId);
   };
@@ -1504,10 +1768,191 @@ export function SlicerStudioView({
   };
 
   const handleCloneSelected = () => {
+    const targets = stlFiles.filter((f) => selectedStlIds.includes(f.id));
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      const src = targets[0];
+      const copyName = src.filename.replace(/\.stl$/i, '_copy.stl');
+      addPositionsAsStl(copyName, new Float32Array(src.parsed.positions));
+      setNotice(`Cloned "${src.filename}" onto ${activePlate?.name ?? 'Plate 1'}.`);
+      return;
+    }
+    pushUndoSnapshot();
+    const clonedItems: LoadedStl[] = [];
+    const clonedTransforms: Record<string, ObjectTransform> = {};
+    for (const src of targets) {
+      const copyName = src.filename.replace(/\.stl$/i, '_copy.stl');
+      const buf = encodePositionsToBinaryStl(new Float32Array(src.parsed.positions));
+      const parsed = parseStlBuffer(buf, hwProfile.maxTriangles);
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const srcTr = objectTransforms[src.id];
+      const nextTr: ObjectTransform | undefined = srcTr
+        ? { ...srcTr, posX: Number((srcTr.posX + 20).toFixed(2)), posY: Number((srcTr.posY + 20).toFixed(2)) }
+        : undefined;
+      clonedItems.push({
+        id,
+        filename: copyName,
+        parsed,
+        stlBase64: arrayBufferToBase64(buf),
+        color: src.color,
+        extruder: src.extruder,
+        role: src.role,
+        paintColor: src.paintColor ? { ...src.paintColor } : undefined,
+        paintSupport: src.paintSupport ? { ...src.paintSupport } : undefined,
+        paintSeam: src.paintSeam ? { ...src.paintSeam } : undefined,
+        initialTransform: nextTr,
+      });
+      if (nextTr) clonedTransforms[id] = nextTr;
+    }
+    setStlFiles((prev) => [...prev, ...clonedItems]);
+    setPlates((prev) =>
+      prev.map((p) =>
+        p.id === activePlate?.id ? { ...p, stlIds: [...p.stlIds, ...clonedItems.map((c) => c.id)] } : p,
+      ),
+    );
+    if (Object.keys(clonedTransforms).length > 0) {
+      setObjectTransforms((prev) => ({ ...prev, ...clonedTransforms }));
+    }
+    setSelectedStlIds(clonedItems.map((c) => c.id));
+    setSliceDirty(true);
+    setNotice(
+      bi(
+        `Đã nhân bản ${clonedItems.length} vật thể trên ${activePlate?.name ?? 'Plate 1'}.`,
+        `Cloned ${clonedItems.length} objects onto ${activePlate?.name ?? 'Plate 1'}.`,
+      ),
+    );
+  };
+
+  const handleCloneCopies = (copies: number) => {
+    const count = Math.max(1, Math.min(40, Math.round(copies || 1)));
+    const targets = stlFiles.filter((f) => selectedStlIds.includes(f.id));
+    if (targets.length === 0) return;
+    pushUndoSnapshot();
+    const clonedItems: LoadedStl[] = [];
+    for (let c = 0; c < count; c++) {
+      for (const src of targets) {
+        const copyName = src.filename.replace(/(\.(stl|obj))?$/i, `_copy${c + 1}.stl`);
+        const buf = encodePositionsToBinaryStl(new Float32Array(src.parsed.positions));
+        const parsed = parseStlBuffer(buf, hwProfile.maxTriangles);
+        const id = `${Date.now()}-${c}-${Math.random().toString(36).slice(2, 6)}`;
+        clonedItems.push({
+          id,
+          filename: copyName,
+          parsed,
+          stlBase64: arrayBufferToBase64(buf),
+          color: src.color,
+          extruder: src.extruder,
+          role: src.role,
+          paintColor: src.paintColor ? { ...src.paintColor } : undefined,
+          paintSupport: src.paintSupport ? { ...src.paintSupport } : undefined,
+          paintSeam: src.paintSeam ? { ...src.paintSeam } : undefined,
+        });
+      }
+    }
+    const nextPlateItems = [...plateStlFiles, ...clonedItems];
+    const layoutItems = nextPlateItems.map((f) => {
+      const tr = objectTransforms[f.id];
+      const sx = (tr?.scaleX ?? 100) / 100;
+      const sy = (tr?.scaleY ?? 100) / 100;
+      return { id: f.id, widthMm: f.parsed.sizeMm.x * sx, depthMm: f.parsed.sizeMm.y * sy };
+    });
+    const packed = compute2dAutoArrange(layoutItems, buildVolume.x, buildVolume.y, 8);
+    const arrangeMap: Record<string, { posX: number; posY: number }> = {};
+    const nextTransforms: Record<string, ObjectTransform> = { ...objectTransforms };
+    for (const p of packed) {
+      arrangeMap[p.id] = { posX: p.posX, posY: p.posY };
+      const existing = nextTransforms[p.id];
+      const itemRef = nextPlateItems.find((x) => x.id === p.id);
+      nextTransforms[p.id] = {
+        posX: p.posX,
+        posY: p.posY,
+        posZ: existing?.posZ ?? Number(((itemRef?.parsed.sizeMm.z ?? 10) / 2).toFixed(2)),
+        rotX: existing?.rotX ?? 0,
+        rotY: existing?.rotY ?? 0,
+        rotZ: existing?.rotZ ?? 0,
+        scaleX: existing?.scaleX ?? 100,
+        scaleY: existing?.scaleY ?? 100,
+        scaleZ: existing?.scaleZ ?? 100,
+      };
+    }
+    for (const ci of clonedItems) {
+      if (arrangeMap[ci.id]) {
+        ci.initialTransform = nextTransforms[ci.id];
+      }
+    }
+    setStlFiles((prev) => [...prev, ...clonedItems]);
+    setPlates((prev) =>
+      prev.map((p) =>
+        p.id === activePlate?.id ? { ...p, stlIds: [...p.stlIds, ...clonedItems.map((ci) => ci.id)] } : p,
+      ),
+    );
+    setObjectTransforms(nextTransforms);
+    setArrangePositions((prev) => ({ seq: (prev?.seq ?? 0) + 1, map: arrangeMap }));
+    setSelectedStlIds(clonedItems.map((c) => c.id));
+    setSliceDirty(true);
+    setNotice(
+      bi(
+        `Đã nhân bản ${clonedItems.length} bản sao và tự động xếp trên ${activePlate?.name ?? 'Plate 1'}.`,
+        `Cloned ${clonedItems.length} copies and arranged onto ${activePlate?.name ?? 'Plate 1'}.`,
+      ),
+    );
+  };
+
+  const handleCenterSelected = () => {
+    const targets = stlFiles.filter((f) => selectedStlIds.includes(f.id));
+    if (targets.length === 0) return;
+    pushUndoSnapshot();
+    const bases = targets.map((s) => ({
+      id: s.id,
+      tr: objectTransforms[s.id] ?? {
+        posX: 0,
+        posY: 0,
+        posZ: Number((s.parsed.sizeMm.z / 2).toFixed(2)),
+        rotX: 0,
+        rotY: 0,
+        rotZ: 0,
+        scaleX: 100,
+        scaleY: 100,
+        scaleZ: 100,
+      },
+    }));
+    const avgX = bases.reduce((acc, b) => acc + b.tr.posX, 0) / bases.length;
+    const avgY = bases.reduce((acc, b) => acc + b.tr.posY, 0) / bases.length;
+    const items = bases.map((b) => ({
+      id: b.id,
+      transform: {
+        ...b.tr,
+        posX: Number((b.tr.posX - avgX).toFixed(2)),
+        posY: Number((b.tr.posY - avgY).toFixed(2)),
+      },
+    }));
+    setObjectTransforms((prev) => {
+      const next = { ...prev };
+      for (const item of items) next[item.id] = item.transform;
+      return next;
+    });
+    const primary = items.find((i) => i.id === selectedStlId) ?? items[items.length - 1];
+    if (primary) setSelectedTransform(primary.transform);
+    setExternalTransforms((prev) => ({ items, seq: (prev?.seq ?? 0) + 1 }));
+    setSliceDirty(true);
+    setNotice(bi('Đã căn vật thể về tâm bàn in (0, 0).', 'Centered selection on build plate (0, 0).'));
+  };
+
+  const handleExportSelectedStl = () => {
     if (!selectedStl) return;
-    const copyName = selectedStl.filename.replace(/\.stl$/i, '_copy.stl');
-    addPositionsAsStl(copyName, new Float32Array(selectedStl.parsed.positions));
-    setNotice(`Cloned "${selectedStl.filename}" onto ${activePlate?.name ?? 'Plate 1'}.`);
+    const tr = objectTransforms[selectedStl.id] ?? selectedTransform;
+    const baked = tr ? bakeStlTransform(selectedStl.parsed.positions, tr) : selectedStl.parsed.positions;
+    const buf = encodePositionsToBinaryStl(baked);
+    const blob = new Blob([buf], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = selectedStl.filename.toLowerCase().endsWith('.stl')
+      ? selectedStl.filename
+      : `${selectedStl.filename}.stl`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice(bi(`Đã xuất file ${a.download}.`, `Exported ${a.download}.`));
   };
 
   const handleAutoOrientSelected = () => {
@@ -1643,12 +2088,22 @@ export function SlicerStudioView({
     setSliceDirty(true);
   };
 
-  const assignExtruderToObject = (stlId: string, extruderId: number) => {
+  const assignExtruderToObjects = (stlIds: string[], extruderId: number) => {
+    if (stlIds.length === 0) return;
     const safeExt = Math.max(1, Math.min(projectFilaments.length, extruderId));
     const col = projectFilaments[safeExt - 1]?.colorHex || MODEL_COLORS[(safeExt - 1) % MODEL_COLORS.length];
+    const idSet = new Set(stlIds);
     pushUndoSnapshot();
-    setStlFiles((prev) => prev.map((f) => (f.id === stlId ? { ...f, extruder: safeExt, color: col } : f)));
+    setStlFiles((prev) => prev.map((f) => (idSet.has(f.id) ? { ...f, extruder: safeExt, color: col } : f)));
     setSliceDirty(true);
+  };
+
+  const assignExtruderToObject = (stlId: string, extruderId: number) => {
+    if (selectedStlIds.length > 1 && selectedStlIds.includes(stlId)) {
+      assignExtruderToObjects(selectedStlIds, extruderId);
+      return;
+    }
+    assignExtruderToObjects([stlId], extruderId);
   };
 
   const handleSplitToParts = () => {
@@ -1723,27 +2178,29 @@ export function SlicerStudioView({
   };
 
   const handleAssemblePlateParts = () => {
-    if (plateStlFiles.length < 2) {
+    const selectedOnPlate = plateStlFiles.filter((f) => selectedStlIds.includes(f.id));
+    const targets = selectedOnPlate.length >= 2 ? selectedOnPlate : plateStlFiles;
+    if (targets.length < 2) {
       setNotice(
         bi(
-          'Cần ít nhất 2 vật thể trên bàn in để gộp thành cụm (Assembly).',
-          'Need at least 2 objects on plate to assemble.',
+          'Cần ít nhất 2 vật thể trên bàn in (hoặc đang chọn) để gộp thành cụm (Assembly).',
+          'Need at least 2 objects on plate (or selected) to assemble.',
         ),
       );
       return;
     }
     pushUndoSnapshot();
     const gid = `asm_${Date.now()}`;
-    const gName = plateStlFiles[0].filename.replace(/\.stl$/i, '') + '_assembly';
-    const plateIds = new Set(plateStlFiles.map((f) => f.id));
+    const gName = targets[0].filename.replace(/\.stl$/i, '') + '_assembly';
+    const targetIds = new Set(targets.map((f) => f.id));
     setStlFiles((prev) =>
-      prev.map((f) => (plateIds.has(f.id) ? { ...f, objectGroupId: gid, groupName: gName } : f)),
+      prev.map((f) => (targetIds.has(f.id) ? { ...f, objectGroupId: gid, groupName: gName } : f)),
     );
     setSliceDirty(true);
     setNotice(
       bi(
-        `Đã gộp ${plateStlFiles.length} phần thành cụm Assembly "${gName}" (giữ nguyên màu nhựa từng phần).`,
-        `Assembled ${plateStlFiles.length} parts into "${gName}" (preserving per-part filament colors).`,
+        `Đã gộp ${targets.length} phần thành cụm Assembly "${gName}" (giữ nguyên màu nhựa từng phần).`,
+        `Assembled ${targets.length} parts into "${gName}" (preserving per-part filament colors).`,
       ),
     );
   };
@@ -2389,6 +2846,12 @@ export function SlicerStudioView({
     if (!files || files.length === 0) return;
     setNotice(null);
     const added: LoadedStl[] = [];
+    const addedPlateMap = new Map<string, number>();
+    const importedPlateNames = new Map<number, string>();
+    const importedPlateMeta = new Map<
+      number,
+      { filamentIds?: number[]; primeTowerPos?: { x: number; y: number } }
+    >();
     let importedFilaments: ProjectFilament[] | null = null;
     const importedOverrides: Record<string, ParamMap> = {};
 
@@ -2452,7 +2915,19 @@ export function SlicerStudioView({
           });
           const activeFils = proj.filaments.length > 0 ? proj.filaments : projectFilaments;
           if (proj.filaments.length > 0) importedFilaments = proj.filaments;
+          for (const plMeta of proj.plates) {
+            if (plMeta.filamentIds || plMeta.primeTowerPos) {
+              importedPlateMeta.set(plMeta.index, {
+                filamentIds: plMeta.filamentIds,
+                primeTowerPos: plMeta.primeTowerPos,
+              });
+            }
+          }
+          const uniquePlateIndices = new Set<number>();
           for (const p of proj.parts) {
+            const pIdx = Math.max(1, p.plateIndex ?? 1);
+            uniquePlateIndices.add(pIdx);
+            if (p.plateName) importedPlateNames.set(pIdx, p.plateName);
             const ab = p.stlBytes.buffer.slice(
               p.stlBytes.byteOffset,
               p.stlBytes.byteOffset + p.stlBytes.byteLength,
@@ -2463,6 +2938,7 @@ export function SlicerStudioView({
             const col =
               activeFils[ext - 1]?.colorHex ||
               MODEL_COLORS[(stlFiles.length + added.length) % MODEL_COLORS.length];
+            addedPlateMap.set(id, pIdx);
             added.push({
               id,
               filename: p.filename,
@@ -2495,10 +2971,14 @@ export function SlicerStudioView({
               importedOverrides[id] = p.overrides as ParamMap;
             }
           }
+          const plateInfo =
+            uniquePlateIndices.size > 1
+              ? bi(`, ${uniquePlateIndices.size} bàn in`, `, ${uniquePlateIndices.size} plates`)
+              : '';
           setNotice(
             bi(
-              `Đã nhập dự án .3MF "${file.name}" (${proj.parts.length} phần${proj.filaments.length > 0 ? `, ${proj.filaments.length} màu nhựa` : ''})!`,
-              `Imported .3MF project "${file.name}" (${proj.parts.length} part(s)${proj.filaments.length > 0 ? `, ${proj.filaments.length} filament(s)` : ''})!`,
+              `Đã nhập dự án .3MF "${file.name}" (${proj.parts.length} phần${plateInfo}${proj.filaments.length > 0 ? `, ${proj.filaments.length} màu nhựa` : ''})!`,
+              `Imported .3MF project "${file.name}" (${proj.parts.length} part(s)${plateInfo}${proj.filaments.length > 0 ? `, ${proj.filaments.length} filament(s)` : ''})!`,
             ),
           );
         } catch (err) {
@@ -2573,12 +3053,73 @@ export function SlicerStudioView({
       setPreOptimizeSnapshot(null);
       setSliceDirty(true);
       setStlFiles((prev) => [...prev, ...added]);
-      setPlates((prev) =>
-        prev.map((p) =>
-          p.id === activePlate?.id ? { ...p, stlIds: [...p.stlIds, ...added.map((a) => a.id)] } : p,
-        ),
+      setObjectTransforms((prev) => {
+        const next = { ...prev };
+        for (const a of added) {
+          if (a.initialTransform) {
+            next[a.id] = {
+              posX: a.initialTransform.posX ?? 0,
+              posY: a.initialTransform.posY ?? 0,
+              posZ: a.initialTransform.posZ ?? Number((a.parsed.sizeMm.z / 2).toFixed(2)),
+              rotX: a.initialTransform.rotX ?? 0,
+              rotY: a.initialTransform.rotY ?? 0,
+              rotZ: a.initialTransform.rotZ ?? 0,
+              scaleX: a.initialTransform.scaleX ?? 100,
+              scaleY: a.initialTransform.scaleY ?? 100,
+              scaleZ: a.initialTransform.scaleZ ?? 100,
+            };
+          }
+        }
+        return next;
+      });
+      const basePlateIdx = Math.max(
+        0,
+        plates.findIndex((p) => p.id === activePlate?.id),
       );
-      setSelectedStlId(added[0].id);
+      const minImportedPlateIdx = Math.min(
+        ...added.map((a) => addedPlateMap.get(a.id) ?? 1),
+      );
+      const nextPlates = plates.map((p) => ({ ...p, stlIds: [...p.stlIds] }));
+      for (const a of added) {
+        const importedIdx = addedPlateMap.get(a.id) ?? minImportedPlateIdx;
+        const targetIdx = basePlateIdx + Math.max(0, importedIdx - minImportedPlateIdx);
+        while (nextPlates.length <= targetIdx) {
+          const newNum = nextPlates.length + 1;
+          const mappedImportIdx = minImportedPlateIdx + (nextPlates.length - basePlateIdx);
+          nextPlates.push({
+            id: `plate-${Date.now()}-${newNum}-${Math.random().toString(36).slice(2, 5)}`,
+            name: importedPlateNames.get(mappedImportIdx) || `Plate ${newNum}`,
+            stlIds: [],
+          });
+        }
+        nextPlates[targetIdx].stlIds.push(a.id);
+      }
+      setPlates(nextPlates);
+      const nextPtPos: Record<string, { posX: number; posY: number }> = {};
+      const nextExtraFils: Record<string, number[]> = {};
+      for (const [importedIdx, meta] of importedPlateMeta.entries()) {
+        const targetIdx = basePlateIdx + Math.max(0, importedIdx - minImportedPlateIdx);
+        const targetPlate = nextPlates[targetIdx];
+        if (!targetPlate) continue;
+        if (meta.primeTowerPos) {
+          nextPtPos[targetPlate.id] = {
+            posX: meta.primeTowerPos.x,
+            posY: meta.primeTowerPos.y,
+          };
+        }
+        if (meta.filamentIds && meta.filamentIds.length > 0) {
+          nextExtraFils[targetPlate.id] = meta.filamentIds;
+        }
+      }
+      if (Object.keys(nextPtPos).length > 0) {
+        setPrimeTowerPositions((prev) => ({ ...prev, ...nextPtPos }));
+      }
+      if (Object.keys(nextExtraFils).length > 0) {
+        setPlateExtraFilamentIds((prev) => ({ ...prev, ...nextExtraFils }));
+      }
+      const firstPlateId = nextPlates[basePlateIdx]?.id ?? activePlate?.id;
+      if (firstPlateId) setActivePlateId(firstPlateId);
+      setSelectedStlIds([added[0].id]);
       setStageMode('prepare');
     }
   };
@@ -2661,13 +3202,22 @@ export function SlicerStudioView({
     const syncedProjectFilaments = sanitizedProfiles.filament
       ? syncPrimarySpoolFromFilamentMap(sanitizedProfiles.filament, projectFilaments)
       : projectFilaments;
+    const ownerPlateId =
+      plates.find((pl) => targetFiles.some((f) => pl.stlIds.includes(f.id)))?.id ?? activePlate?.id;
+    const usedIdsOnPlate = getPlateActiveExtruderIds(targetFiles, ownerPlateId);
+    const shouldUsePrimeTower = usedIdsOnPlate.length >= 2 && enablePrimeTower;
+    const resolvedTowerPos =
+      shouldUsePrimeTower && ownerPlateId
+        ? resolvePrimeTowerPosForPlate(ownerPlateId, targetFiles)
+        : undefined;
     const effectiveSettings: SlicerSettings = {
       ...baseSettings,
       bedType: BED_SURFACE_TO_TYPE[plateSurface] ?? 'Textured PEI Plate',
       preservePlacement: hasExplicitLayout && !autoArrange,
-      enablePrimeTower: syncedProjectFilaments.length > 1 ? enablePrimeTower : false,
+      enablePrimeTower: shouldUsePrimeTower,
       primeTowerWidthMm,
       primeVolumeMm3,
+      ...(resolvedTowerPos ? { primeTowerPos: { x: resolvedTowerPos.posX, y: resolvedTowerPos.posY } } : {}),
       flushIntoInfill,
       flushIntoSupport,
       ...(flushVolumesMatrix.length === syncedProjectFilaments.length * syncedProjectFilaments.length &&
@@ -2724,7 +3274,7 @@ export function SlicerStudioView({
         setGcodeParsed(parsed);
         setPreviewMinLayer(1);
         setPreviewLayer(parsed.layers.length);
-        if (parsed.filamentUsage && parsed.filamentUsage.length > 1) {
+        if ((parsed.filamentUsage && parsed.filamentUsage.length > 1) || effectiveSettings.enablePrimeTower) {
           setColorScheme('filament');
         }
         setStageMode('preview');
@@ -3495,8 +4045,16 @@ export function SlicerStudioView({
           flowCali: opts.flowCali,
           vibrationCali: opts.vibrationCali,
           useAms: opts.useAms,
-          estimatedSec: sliceJob?.result?.estimatedSec ?? null,
-          filamentGrams: sliceJob?.result?.filamentGrams ?? null,
+          estimatedSec:
+            typeof sliceJob?.result?.estimatedSec === 'number' &&
+            Number.isFinite(sliceJob.result.estimatedSec)
+              ? Math.max(0, Math.round(sliceJob.result.estimatedSec))
+              : undefined,
+          filamentGrams:
+            typeof sliceJob?.result?.filamentGrams === 'number' &&
+            Number.isFinite(sliceJob.result.filamentGrams)
+              ? Math.max(0, sliceJob.result.filamentGrams)
+              : undefined,
         });
         setLastPrintedPrinterId(selectedPrinter.id);
         setPrintMappingOpen(false);
@@ -3520,8 +4078,155 @@ export function SlicerStudioView({
   const selectedStl = stlFiles.find((f) => f.id === selectedStlId) ?? null;
   const q = searchQuery.trim().toLowerCase();
 
+  const getPlateActiveExtruderIds = useCallback(
+    (plateFiles: LoadedStl[], plateId?: string): number[] => {
+      const ids = new Set<number>();
+      for (const f of plateFiles) {
+        if ((f.role ?? 'normal') !== 'negative') {
+          ids.add(Math.max(1, Math.min(16, f.extruder ?? 1)));
+        }
+        if (f.paintColor) {
+          for (const val of Object.values(f.paintColor)) {
+            if (val > 0) ids.add(Math.max(1, Math.min(16, val)));
+          }
+        }
+        if (f.layerRanges) {
+          for (const lr of f.layerRanges) {
+            if (lr.extruder && lr.extruder > 0) ids.add(Math.max(1, Math.min(16, lr.extruder)));
+          }
+        }
+      }
+      if (plateId && plateExtraFilamentIds[plateId]) {
+        for (const eid of plateExtraFilamentIds[plateId]) {
+          if (eid > 0) ids.add(Math.max(1, Math.min(16, eid)));
+        }
+      }
+      if (boolVal(processValues.enable_support, false)) {
+        const supExt = Number(processValues.support_filament ?? 0);
+        const intExt = Number(processValues.support_interface_filament ?? 0);
+        if (supExt > 0) ids.add(Math.max(1, Math.min(16, Math.round(supExt))));
+        if (intExt > 0) ids.add(Math.max(1, Math.min(16, Math.round(intExt))));
+      }
+      if (plateId && plateId === activePlate?.id) {
+        for (const act of layerActions) {
+          if (act.type === 'filament_change' && act.extruder && act.extruder > 0) {
+            ids.add(Math.max(1, Math.min(16, act.extruder)));
+          }
+        }
+      }
+      return Array.from(ids)
+        .filter((id) => id <= projectFilaments.length)
+        .sort((a, b) => a - b);
+    },
+    [
+      plateExtraFilamentIds,
+      processValues.enable_support,
+      processValues.support_filament,
+      processValues.support_interface_filament,
+      activePlate?.id,
+      layerActions,
+      projectFilaments.length,
+    ],
+  );
+
+  const resolvePrimeTowerPosForPlate = useCallback(
+    (plateId: string, plateFiles: LoadedStl[]): { posX: number; posY: number } => {
+      const saved = primeTowerPositions[plateId];
+      if (saved) return saved;
+      const w = Math.max(15, Math.min(70, primeTowerWidthMm || 35));
+      const d = Math.max(15, Math.min(45, Math.round(w * 0.65)));
+      const padX = w / 2 + 12;
+      const padY = d / 2 + 12;
+      const candidates = [
+        { posX: -buildVolume.x / 2 + padX, posY: buildVolume.y / 2 - padY }, // Top-left (Anycubic / Orca default)
+        { posX: buildVolume.x / 2 - padX, posY: buildVolume.y / 2 - padY }, // Top-right
+        { posX: -buildVolume.x / 2 + padX, posY: -buildVolume.y / 2 + padY }, // Bottom-left
+        { posX: buildVolume.x / 2 - padX, posY: -buildVolume.y / 2 + padY }, // Bottom-right
+      ];
+      const boxes = plateFiles.map((f) => {
+        const tr = objectTransforms[f.id];
+        const sx = (tr?.scaleX ?? 100) / 100;
+        const sy = (tr?.scaleY ?? 100) / 100;
+        const cx = tr?.posX ?? 0;
+        const cy = tr?.posY ?? 0;
+        return {
+          minX: cx - (f.parsed.sizeMm.x * sx) / 2,
+          maxX: cx + (f.parsed.sizeMm.x * sx) / 2,
+          minY: cy - (f.parsed.sizeMm.y * sy) / 2,
+          maxY: cy + (f.parsed.sizeMm.y * sy) / 2,
+        };
+      });
+      for (const c of candidates) {
+        const tMinX = c.posX - w / 2 - 4;
+        const tMaxX = c.posX + w / 2 + 4;
+        const tMinY = c.posY - d / 2 - 4;
+        const tMaxY = c.posY + d / 2 + 4;
+        const hits = boxes.some(
+          (b) => !(tMaxX < b.minX || tMinX > b.maxX || tMaxY < b.minY || tMinY > b.maxY),
+        );
+        if (!hits) return { posX: Number(c.posX.toFixed(1)), posY: Number(c.posY.toFixed(1)) };
+      }
+      return {
+        posX: Number(candidates[0].posX.toFixed(1)),
+        posY: Number(candidates[0].posY.toFixed(1)),
+      };
+    },
+    [primeTowerPositions, primeTowerWidthMm, buildVolume.x, buildVolume.y, objectTransforms],
+  );
+
+  const perPlatePrimeTowers = useMemo(() => {
+    if (!enablePrimeTower) return [];
+    const out: Array<{
+      plateId: string;
+      widthMm: number;
+      heightMm: number;
+      filamentColors: string[];
+      posX: number;
+      posY: number;
+    }> = [];
+    for (const pl of plates) {
+      const pFiles = stlFiles.filter((f) => pl.stlIds.includes(f.id));
+      const usedIds = getPlateActiveExtruderIds(pFiles, pl.id);
+      if (usedIds.length < 2) continue;
+      const maxH = pFiles.reduce(
+        (m, f) => Math.max(m, f.parsed.sizeMm.z * ((objectTransforms[f.id]?.scaleZ ?? 100) / 100)),
+        14,
+      );
+      const pos = resolvePrimeTowerPosForPlate(pl.id, pFiles);
+      out.push({
+        plateId: pl.id,
+        widthMm: primeTowerWidthMm,
+        heightMm: Math.max(1.2, Math.min(80, Number(maxH.toFixed(2)))),
+        filamentColors: usedIds.map(
+          (id) => projectFilaments[id - 1]?.colorHex || MODEL_COLORS[(id - 1) % MODEL_COLORS.length],
+        ),
+        posX: pos.posX,
+        posY: pos.posY,
+      });
+    }
+    return out;
+  }, [
+    enablePrimeTower,
+    plates,
+    stlFiles,
+    getPlateActiveExtruderIds,
+    resolvePrimeTowerPosForPlate,
+    primeTowerWidthMm,
+    objectTransforms,
+    projectFilaments,
+  ]);
+
   const handleProcessChange = useCallback(
     (key: string, value: ParamValue) => {
+      if (key === 'enable_prime_tower') {
+        setEnablePrimeTower(Boolean(value));
+      } else if (key === 'prime_tower_width') {
+        const w = Number(value);
+        if (Number.isFinite(w) && w >= 10) setPrimeTowerWidthMm(w);
+      } else if (key === 'prime_volume') {
+        const pv = Number(value);
+        if (Number.isFinite(pv) && pv >= 5) setPrimeVolumeMm3(pv);
+      }
       setProcessValues((prev) => {
         const { nextValues, notices } = applyProcessAutoCorrections(
           { ...prev, [key]: value },
@@ -3547,21 +4252,18 @@ export function SlicerStudioView({
     },
     [baseProcessValues],
   );
-  const handleFilamentChange = useCallback((key: string, value: ParamValue) => {
-    setFilamentValues((prev) => ({ ...prev, [key]: value }));
-    setSliceDirty(true);
-  }, []);
   const handleFilamentResetKey = useCallback(
     (key: string) => {
       setFilamentValues((prev) => {
         const next = { ...prev };
         if (baseFilamentValues[key] !== undefined) next[key] = baseFilamentValues[key];
         else delete next[key];
+        setProjectFilaments((fl) => syncPrimarySpoolFromFilamentMap(next, fl, filamentPresetName));
         return next;
       });
       setSliceDirty(true);
     },
-    [baseFilamentValues],
+    [baseFilamentValues, filamentPresetName],
   );
   const handlePrinterChange = useCallback((key: string, value: ParamValue) => {
     setPrinterValues((prev) => ({ ...prev, [key]: value }));
@@ -3838,18 +4540,24 @@ export function SlicerStudioView({
                     onChange={(e) => selectMachinePreset(e.target.value)}
                     title="Nozzle / Machine Profile"
                   >
-                    {customPresets.printer.map((cp) => (
-                      <option key={cp.id} value={cp.name}>
-                        [My] {cp.name}
-                      </option>
-                    ))}
-                    {visibleMachinePresets.map((mp) => (
-                      <option key={mp.name} value={mp.name}>
-                        {mp.name
-                          .replace('Elegoo Centauri Carbon ', 'CC1 ')
-                          .replace('Anycubic Kobra X ', 'Kobra X ')}
-                      </option>
-                    ))}
+                    {customPresets.printer.length > 0 && (
+                      <optgroup label={bi('Profile tự tạo ([My])', 'My Custom Profiles')}>
+                        {customPresets.printer.map((cp) => (
+                          <option key={cp.id} value={cp.name}>
+                            [My] {cp.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={bi('Hệ thống', 'System Presets')}>
+                      {visibleMachinePresets.map((mp) => (
+                        <option key={mp.name} value={mp.name}>
+                          {mp.name
+                            .replace('Elegoo Centauri Carbon ', 'CC1 ')
+                            .replace('Anycubic Kobra X ', 'Kobra X ')}
+                        </option>
+                      ))}
+                    </optgroup>
                   </Select>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -4024,17 +4732,45 @@ export function SlicerStudioView({
                     onChange={(e) => selectFilamentPreset(e.target.value)}
                     aria-label="Filament preset"
                   >
-                    {customPresets.filament.map((cp) => (
-                      <option key={cp.id} value={cp.name}>
-                        [My] {cp.name}
-                      </option>
-                    ))}
-                    {visibleFilamentPresets.map((fp) => (
-                      <option key={fp.name} value={fp.name}>
-                        {fp.name}
-                      </option>
-                    ))}
+                    {customPresets.filament.length > 0 && (
+                      <optgroup label={bi('Profile tự tạo ([My])', 'My Custom Profiles')}>
+                        {customPresets.filament.map((cp) => (
+                          <option key={cp.id} value={cp.name}>
+                            [My] {cp.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={bi('Profile hệ thống', 'System Presets')}>
+                      {visibleFilamentPresets.map((fp) => (
+                        <option key={fp.name} value={fp.name}>
+                          {fp.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   </Select>
+                  {customPresets.filament.some((cp) => cp.name === filamentPresetName) && (
+                    <button
+                      type="button"
+                      title={bi('Lưu đè thay đổi vào Profile nhựa hiện tại', 'Save changes to active custom filament profile')}
+                      onClick={() => handleSaveCustomPreset('filament', filamentPresetName)}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title={bi('Tạo mới profile nhựa in (Save As)', 'Create a new custom filament profile')}
+                    onClick={() => {
+                      const baseShort = filamentPresetName.split('@')[0]?.trim() || 'Custom Filament';
+                      setInlineFilamentName(`${baseShort} Custom`);
+                      setInlineFilamentCreateOpen((o) => !o);
+                    }}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-primary/40 bg-primary/12 text-primary hover:bg-primary hover:text-white cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     title={
@@ -4042,22 +4778,93 @@ export function SlicerStudioView({
                         ? 'Edit Filament Settings (Bambu Lab profile)'
                         : selectedIsAnycubic
                           ? 'Edit Filament Settings (Anycubic Kobra X profile)'
-                          : 'Edit Filament Settings (Elegoo CC profile)'
+                          : selectedIsFlashForge
+                            ? 'Edit Filament Settings (FlashForge Creator 5 Pro profile)'
+                            : 'Edit Filament Settings (Elegoo CC profile)'
                     }
-                    onClick={() => setFilamentModalOpen(true)}
+                    onClick={() => {
+                      setEditingFilamentSlotIdx(null);
+                      setFilamentModalOpen(true);
+                    }}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-studio-border-strong bg-studio-panel text-studio-fg-muted hover:border-primary hover:text-studio-fg cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
+                  {(() => {
+                    const activeCustom = customPresets.filament.find((cp) => cp.name === filamentPresetName);
+                    if (!activeCustom) return null;
+                    return (
+                      <button
+                        type="button"
+                        title={bi('Xóa Profile nhựa tự tạo này', 'Delete active custom filament profile')}
+                        onClick={() => {
+                          handleDeleteCustomPreset('filament', activeCustom.id);
+                          const fb = visibleFilamentPresets[0]?.name;
+                          if (fb) selectFilamentPreset(fb);
+                        }}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-studio-border-strong bg-studio-panel text-studio-fg-muted hover:border-rose-500/50 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  })()}
                 </div>
+                {inlineFilamentCreateOpen && (
+                  <div className="flex items-center gap-1 rounded-[3px] border border-primary/40 bg-primary/8 p-1.5 text-[10px]">
+                    <input
+                      type="text"
+                      value={inlineFilamentName}
+                      onChange={(e) => setInlineFilamentName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && inlineFilamentName.trim()) {
+                          handleSaveCustomPreset('filament', inlineFilamentName.trim());
+                          setInlineFilamentCreateOpen(false);
+                        }
+                        if (e.key === 'Escape') setInlineFilamentCreateOpen(false);
+                      }}
+                      placeholder={bi('Tên profile nhựa mới...', 'New filament profile name...')}
+                      className="h-6 min-w-0 flex-1 rounded-[2px] border border-studio-border-strong bg-studio-panel px-2 text-[10px] text-studio-fg outline-none focus-visible:border-primary"
+                    />
+                    <button
+                      type="button"
+                      disabled={!inlineFilamentName.trim()}
+                      onClick={() => {
+                        handleSaveCustomPreset('filament', inlineFilamentName.trim());
+                        setInlineFilamentCreateOpen(false);
+                      }}
+                      className="h-6 rounded-[2px] bg-primary px-2 text-[10px] font-semibold text-white hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                    >
+                      {bi('Lưu', 'Save')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineFilamentCreateOpen(false)}
+                      className="h-6 rounded-[2px] border border-studio-border-strong bg-studio-panel px-1.5 text-[10px] text-studio-fg-muted hover:text-studio-fg cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
                 {/* MULTI-COLOR PROJECT FILAMENTS BAR */}
                 <SlicerProjectFilamentsBar
                   projectFilaments={projectFilaments}
                   defaultNozzleTemp={settings.nozzleTemp}
+                  customFilamentPresets={customPresets.filament}
+                  systemFilamentPresets={visibleFilamentPresets}
                   onSyncFromPrinter={syncFilamentsFromPrinter}
                   onOpenFlushModal={() => setFlushModalOpen(true)}
                   onAddFilament={addProjectFilament}
                   onUpdateFilament={updateProjectFilament}
+                  onAssignSlotPreset={assignSlotFilamentPreset}
+                  onEditSlotFilament={(idx) => {
+                    setEditingFilamentSlotIdx(idx);
+                    setFilamentModalOpen(true);
+                  }}
+                  onCreateFilamentProfile={() => {
+                    const baseShort = filamentPresetName.split('@')[0]?.trim() || 'Custom Filament';
+                    setInlineFilamentName(`${baseShort} Custom`);
+                    setInlineFilamentCreateOpen(true);
+                  }}
                   onRemoveFilament={removeProjectFilament}
                 />
 
@@ -4151,9 +4958,12 @@ export function SlicerStudioView({
                     activePlateName={activePlate?.name ?? 'Plate 1'}
                     plateStlFiles={plateStlFiles}
                     selectedStlId={selectedStlId}
+                    selectedStlIds={selectedStlIds}
                     objectOverrides={objectOverrides}
                     projectFilaments={projectFilaments}
-                    onSelectStl={setSelectedStlId}
+                    onSelectStl={handleSelectStl}
+                    onSelectAll={() => setSelectedStlIds(plateStlFiles.map((s) => s.id))}
+                    onClearSelection={() => setSelectedStlIds([])}
                     onSplitToParts={handleSplitToParts}
                     onAssemblePlateParts={handleAssemblePlateParts}
                     onAddVolumePrimitive={handleAddVolumePrimitive}
@@ -4214,16 +5024,22 @@ export function SlicerStudioView({
                         onChange={(e) => selectProcessPreset(e.target.value)}
                         aria-label="Process preset"
                       >
-                        {customPresets.process.map((cp) => (
-                          <option key={cp.id} value={cp.name}>
-                            [My] {cp.name}
-                          </option>
-                        ))}
-                        {visibleProcessPresets.map((pp) => (
-                          <option key={pp.name} value={pp.name}>
-                            {pp.name}
-                          </option>
-                        ))}
+                        {customPresets.process.length > 0 && (
+                          <optgroup label={bi('Profile tự tạo ([My])', 'My Custom Profiles')}>
+                            {customPresets.process.map((cp) => (
+                              <option key={cp.id} value={cp.name}>
+                                [My] {cp.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label={bi('Profile hệ thống', 'System Presets')}>
+                          {visibleProcessPresets.map((pp) => (
+                            <option key={pp.name} value={pp.name}>
+                              {pp.name}
+                            </option>
+                          ))}
+                        </optgroup>
                       </Select>
                       <button
                         type="button"
@@ -4361,6 +5177,7 @@ export function SlicerStudioView({
               onRedo={handleRedo}
               onAddPlate={handleAddPlate}
               onAutoOrient={handleAutoOrientSelected}
+              onCenterSelected={handleCenterSelected}
               on2dAutoArrange={handle2dAutoArrange}
               onTogglePrimitiveMenu={() => setPrimitiveMenuOpen((o) => !o)}
               onCloneSelected={handleCloneSelected}
@@ -4637,22 +5454,24 @@ export function SlicerStudioView({
                   activePlateId={activePlate?.id}
                   onSelectPlate={(pid) => {
                     setActivePlateId(pid);
-                    setSelectedStlId(null);
+                    setSelectedStlIds([]);
                   }}
                   onMoveStlToPlate={handleMoveStlToPlate}
                   stlItems={stlFiles}
                   selectedId={selectedStlId}
-                  onSelectId={(id) => {
-                    setSelectedStlId(id);
-                    if (id) {
-                      const owner = plates.find((p) => p.stlIds.includes(id));
-                      if (owner && owner.id !== activePlate?.id) setActivePlateId(owner.id);
-                    }
-                  }}
+                  selectedIds={selectedStlIds}
+                  onSelectId={handleSelectStl}
                   gizmoTool={gizmoTool}
                   arrangeSignal={arrangeSignal}
                   layFlatSignal={layFlatSignal}
                   cameraPreset={cameraPreset}
+                  onContextMenuRequest={(info) => {
+                    setViewportContextMenu({
+                      x: Math.min(window.innerWidth - 248, Math.max(8, info.clientX)),
+                      y: Math.min(window.innerHeight - 380, Math.max(8, info.clientY)),
+                      stlId: info.stlId,
+                    });
+                  }}
                   onRegisterThumbnailCapture={(fn) => {
                     thumbnailCaptureRef.current = fn;
                   }}
@@ -4669,6 +5488,17 @@ export function SlicerStudioView({
                       ? { enabled: enablePrimeTower, widthMm: primeTowerWidthMm }
                       : null
                   }
+                  primeTowers={perPlatePrimeTowers}
+                  onPrimeTowerMove={(plateId, posX, posY) => {
+                    setPrimeTowerPositions((prev) => ({ ...prev, [plateId]: { posX, posY } }));
+                    setSliceDirty(true);
+                    setNotice(
+                      bi(
+                        `Đã dời Tháp xả màu (Prime Tower) tới X=${posX}mm, Y=${posY}mm.`,
+                        `Moved Prime Tower to X=${posX}mm, Y=${posY}mm.`,
+                      ),
+                    );
+                  }}
                   paintConfig={paintConfig}
                   showTravel={showTravel}
                   showSeams={showSeams}
@@ -4700,6 +5530,7 @@ export function SlicerStudioView({
                     if (id === selectedStlId) setSelectedTransform(tr);
                   }}
                   externalTransform={externalTransform}
+                  externalTransforms={externalTransforms}
                   arrangePositions={arrangePositions}
                 />
               </Suspense>
@@ -4727,8 +5558,105 @@ export function SlicerStudioView({
                 />
               )}
 
+              {/* PREPARE MODE: Multi-Object Manipulation HUD */}
+              {stageMode === 'prepare' && selectedStlIds.length > 1 && (
+                <div className="absolute bottom-12 left-3 z-10 w-[280px] rounded-[4px] border border-studio-accent/50 bg-studio-panel/95 p-2.5 text-[11px] shadow-xl backdrop-blur-xs">
+                  <div className="mb-1.5 flex items-center justify-between border-b border-studio-border-strong pb-1">
+                    <span className="font-semibold text-studio-fg">
+                      {bi(
+                        `Đã chọn ${selectedStlIds.length} vật thể`,
+                        `${selectedStlIds.length} objects selected`,
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStlIds([])}
+                      className="text-[10px] text-studio-fg-muted hover:text-studio-fg"
+                    >
+                      {bi('Bỏ chọn', 'Clear')}
+                    </button>
+                  </div>
+                  <div className="mb-2 text-[10px] text-studio-fg-muted">
+                    {bi(
+                      'Kéo trực tiếp trên bàn in hoặc dùng gizmo 3D để di chuyển / xoay / thu phóng cùng lúc.',
+                      'Drag directly on the bed or use the 3D gizmo to move / rotate / scale together.',
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="w-12 text-studio-fg-muted">Move X</span>
+                      <div className="flex flex-1 gap-1">
+                        {[-10, -1, 1, 10].map((d) => (
+                          <button
+                            key={`mx-${d}`}
+                            type="button"
+                            onClick={() => nudgeSelectedObjects(d, 0, 0)}
+                            className="flex-1 rounded-[2px] border border-studio-border-strong bg-studio-bg px-1 py-0.5 text-[10px] text-studio-fg hover:border-studio-accent"
+                          >
+                            {d > 0 ? `+${d}` : d}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="w-12 text-studio-fg-muted">Move Y</span>
+                      <div className="flex flex-1 gap-1">
+                        {[-10, -1, 1, 10].map((d) => (
+                          <button
+                            key={`my-${d}`}
+                            type="button"
+                            onClick={() => nudgeSelectedObjects(0, d, 0)}
+                            className="flex-1 rounded-[2px] border border-studio-border-strong bg-studio-bg px-1 py-0.5 text-[10px] text-studio-fg hover:border-studio-accent"
+                          >
+                            {d > 0 ? `+${d}` : d}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="w-12 text-studio-fg-muted">Rot Z</span>
+                      <div className="flex flex-1 gap-1">
+                        {[-90, -15, 15, 90].map((deg) => (
+                          <button
+                            key={`rz-${deg}`}
+                            type="button"
+                            onClick={() => rotateSelectedObjectsZ(deg)}
+                            className="flex-1 rounded-[2px] border border-studio-border-strong bg-studio-bg px-1 py-0.5 text-[10px] text-studio-fg hover:border-studio-accent"
+                          >
+                            {deg > 0 ? `+${deg}°` : `${deg}°`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center gap-1 border-t border-studio-border-strong pt-1.5">
+                    <button
+                      type="button"
+                      onClick={handleAssemblePlateParts}
+                      className="flex-1 rounded-[2px] border border-studio-border-strong bg-studio-bg px-1.5 py-1 text-[10px] font-medium text-studio-fg hover:border-studio-accent"
+                    >
+                      {bi('Gộp nhóm', 'Assemble')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCloneSelected}
+                      className="flex-1 rounded-[2px] border border-studio-border-strong bg-studio-bg px-1.5 py-1 text-[10px] font-medium text-studio-fg hover:border-studio-accent"
+                    >
+                      {bi('Nhân bản', 'Clone')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveSelected}
+                      className="rounded-[2px] border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] font-medium text-rose-400 hover:bg-rose-500/20"
+                    >
+                      {bi('Xóa', 'Del')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* PREPARE MODE: Floating ElegooSlicer Object Manipulation HUD (GizmoObjectManipulation) */}
-              {stageMode === 'prepare' && selectedStl && selectedTransform && (
+              {stageMode === 'prepare' && selectedStlIds.length === 1 && selectedStl && selectedTransform && (
                 <div className="absolute bottom-12 left-3 z-10 w-[264px] rounded-[4px] border border-studio-border-strong bg-studio-panel/95 p-2.5 text-[11px] shadow-xl backdrop-blur-xs">
                   <div className="mb-1.5 flex items-center justify-between border-b border-studio-border-strong pb-1">
                     <span className="truncate font-semibold text-studio-fg">{selectedStl.filename}</span>
@@ -4971,6 +5899,275 @@ export function SlicerStudioView({
                       : 'Cool Plate'}
                 </div>
               </div>
+
+              {/* 3D VIEWPORT RIGHT-CLICK CONTEXT MENU (OrcaSlicer / Bambu Studio style) */}
+              {stageMode === 'prepare' && viewportContextMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setViewportContextMenu(null)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setViewportContextMenu(null);
+                    }}
+                  />
+                  <div
+                    style={{ left: viewportContextMenu.x, top: viewportContextMenu.y }}
+                    className="fixed z-50 w-56 rounded-md border border-studio-border-strong bg-studio-panel/98 py-1 text-[11px] text-studio-fg shadow-2xl backdrop-blur-xs"
+                  >
+                    {selectedStlIds.length > 0 ? (
+                      <>
+                        <div className="truncate border-b border-studio-border px-3 py-1.5 text-[10px] font-semibold text-studio-fg-muted">
+                          {selectedStlIds.length > 1
+                            ? bi(`Đã chọn ${selectedStlIds.length} vật thể`, `${selectedStlIds.length} objects selected`)
+                            : selectedStl?.filename ?? 'Object'}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCenterSelected();
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Đặt về tâm bàn (Center)', 'Center on Plate')}</span>
+                        </button>
+                        {selectedStl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleAutoOrientSelected();
+                              setViewportContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                          >
+                            <span>{bi('Tự xoay mặt phẳng đáy', 'Auto-Orient Flattest Base')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGizmoTool('lay_face');
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Đặt mặt bất kỳ lên bàn', 'Lay on Face')}</span>
+                          <span className="text-[9.5px] text-studio-fg-muted">F</span>
+                        </button>
+                        <div className="flex items-center gap-1 px-3 py-1">
+                          <span className="text-[10px] text-studio-fg-muted mr-auto">
+                            {bi('Xoay / Lật:', 'Rotate / Mirror:')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => rotateSelectedObjectsZ(-90)}
+                            className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
+                          >
+                            -90°
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => rotateSelectedObjectsZ(90)}
+                            className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
+                          >
+                            +90°
+                          </button>
+                          {selectedStl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleMirrorSelected('x');
+                                setViewportContextMenu(null);
+                              }}
+                              className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
+                            >
+                              Flip X
+                            </button>
+                          )}
+                        </div>
+                        <div className="my-1 border-t border-studio-border" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCloneSelected();
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Nhân bản 1 bản (Clone)', 'Clone ×1')}</span>
+                        </button>
+                        <div className="flex items-center gap-1 px-3 py-1.5">
+                          <span className="text-[10px] text-studio-fg-muted mr-auto">
+                            {bi('Nhân bản N:', 'Clone N:')}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={40}
+                            value={contextCloneCount}
+                            onChange={(e) => setContextCloneCount(Math.max(1, Math.min(40, Number(e.target.value) || 1)))}
+                            className="h-5 w-11 rounded border border-studio-border-strong bg-studio-surface px-1 text-center font-mono text-[10px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleCloneCopies(contextCloneCount);
+                              setViewportContextMenu(null);
+                            }}
+                            className="rounded bg-primary px-2 py-0.5 text-[10px] font-semibold text-white hover:brightness-110 cursor-pointer"
+                          >
+                            +{contextCloneCount}
+                          </button>
+                        </div>
+                        {selectedStlIds.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleAssemblePlateParts();
+                              setViewportContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                          >
+                            <span>{bi('Gộp nhóm vật thể (Assemble)', 'Assemble Selected')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSplitObjects();
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Tách vỏ rời (Split to Objects)', 'Split to Objects')}</span>
+                        </button>
+                        <div className="border-t border-studio-border px-3 py-1.5">
+                          <div className="mb-1 text-[10px] text-studio-fg-muted">
+                            {bi('Gán cuộn nhựa (Extruder):', 'Assign Filament Slot:')}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {projectFilaments.map((pf, idx) => (
+                              <button
+                                key={pf.id}
+                                type="button"
+                                onClick={() => {
+                                  assignExtruderToObjects(selectedStlIds, idx + 1);
+                                  setViewportContextMenu(null);
+                                }}
+                                title={`#${idx + 1} ${pf.presetName || pf.material}`}
+                                className="inline-flex items-center gap-1 rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
+                              >
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full border border-black/20"
+                                  style={{ backgroundColor: pf.colorHex }}
+                                />
+                                #{idx + 1}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {plates.length > 1 && (
+                          <div className="border-t border-studio-border px-3 py-1.5">
+                            <div className="mb-1 text-[10px] text-studio-fg-muted">
+                              {bi('Chuyển sang bàn in:', 'Move to Plate:')}
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {plates.map((pl) => (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  onClick={() => {
+                                    handleMoveStlToPlate(selectedStlIds, pl.id);
+                                    setViewportContextMenu(null);
+                                  }}
+                                  className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
+                                >
+                                  {pl.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <div className="my-1 border-t border-studio-border" />
+                        {selectedStl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleExportSelectedStl();
+                              setViewportContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                          >
+                            <span>{bi('Xuất file .STL riêng', 'Export Selected .STL')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleRemoveSelected();
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left font-medium text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                        >
+                          <span>{bi('Xóa (Delete)', 'Delete')}</span>
+                          <span className="text-[9.5px]">Del</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="border-b border-studio-border px-3 py-1.5 text-[10px] font-semibold text-studio-fg-muted">
+                          {activePlate?.name ?? 'Plate 1'}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handle2dAutoArrange();
+                            setViewportContextMenu(null);
+                          }}
+                          disabled={plateStlFiles.length === 0}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated disabled:opacity-40 cursor-pointer"
+                        >
+                          <span>{bi('Sắp xếp tự động 2D', 'Auto-Arrange 2D')}</span>
+                          <span className="text-[9.5px] text-studio-fg-muted">A</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStlIds(plateStlFiles.map((s) => s.id));
+                            setViewportContextMenu(null);
+                          }}
+                          disabled={plateStlFiles.length === 0}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated disabled:opacity-40 cursor-pointer"
+                        >
+                          <span>{bi('Chọn tất cả vật thể', 'Select All Objects')}</span>
+                          <span className="text-[9.5px] text-studio-fg-muted">Ctrl+A</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleAddPlate();
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Thêm bàn in mới', 'Add Build Plate')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleAddPrimitive('cube');
+                            setViewportContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                        >
+                          <span>{bi('Thêm khối Cube 20mm', 'Add 20mm Cube')}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -4984,14 +6181,18 @@ export function SlicerStudioView({
             ? `Printer Settings — ${selectedPrinter?.name ?? 'Bambu Lab'}`
             : selectedIsAnycubic
               ? 'Printer Settings — Anycubic Kobra X'
-              : 'Printer Settings — Elegoo CC'
+              : selectedIsFlashForge
+                ? 'Printer Settings — FlashForge Creator 5 Pro'
+                : 'Printer Settings — Elegoo CC'
         }
         brandBadge={
           selectedIsBambu
             ? `Bambu · ${activeCapability.kinematics === 'corexy' ? 'CoreXY' : 'i3'}`
             : selectedIsAnycubic
               ? 'Anycubic · i3'
-              : 'Elegoo · CoreXY'
+              : selectedIsFlashForge
+                ? 'FlashForge · CoreXY'
+                : 'Elegoo · CoreXY'
         }
         presetName={machinePresetName}
         pages={SLICER_SCHEMA.printerPages}
@@ -4999,40 +6200,159 @@ export function SlicerStudioView({
         values={printerValues}
         baseValues={basePrinterValues}
         brandHiddenKeys={brandSchemaFilter.printer}
+        customPresetNames={customPresets.printer.map((p) => p.name)}
+        systemPresetNames={visibleMachinePresets.map((p) => p.name)}
+        onSelectPreset={selectMachinePreset}
+        onSaveOverwrite={() => handleSaveCustomPreset('printer', machinePresetName)}
+        onSaveAsPreset={(name) => handleSaveCustomPreset('printer', name)}
+        onDeletePreset={(name) => {
+          const found = customPresets.printer.find((p) => p.name === name);
+          if (found) {
+            handleDeleteCustomPreset('printer', found.id);
+            const fb = visibleMachinePresets[0]?.name;
+            if (fb) selectMachinePreset(fb);
+          }
+        }}
         onChange={handlePrinterChange}
         onResetKey={handlePrinterResetKey}
         onResetAll={() => setPrinterValues({ ...basePrinterValues })}
         onClose={() => setPrinterModalOpen(false)}
       />
 
-      {/* BRAND-SCOPED FILAMENT SETTINGS MODAL */}
-      <SlicerPresetModal
-        open={filamentModalOpen}
-        title={
-          selectedIsBambu
-            ? `Filament Settings — ${selectedPrinter?.name ?? 'Bambu Lab'}`
-            : selectedIsAnycubic
-              ? 'Filament Settings — Anycubic Kobra X'
-              : 'Filament Settings — Elegoo CC'
-        }
-        brandBadge={
-          selectedIsBambu
-            ? `Bambu · ${activeCapability.kinematics === 'corexy' ? 'CoreXY' : 'i3'}`
-            : selectedIsAnycubic
-              ? 'Anycubic · i3'
-              : 'Elegoo · CoreXY'
-        }
-        presetName={filamentPresetName}
-        pages={SLICER_SCHEMA.filamentPages}
-        options={SLICER_SCHEMA.options}
-        values={filamentValues}
-        baseValues={baseFilamentValues}
-        brandHiddenKeys={brandSchemaFilter.filament}
-        onChange={handleFilamentChange}
-        onResetKey={handleFilamentResetKey}
-        onResetAll={() => setFilamentValues({ ...baseFilamentValues })}
-        onClose={() => setFilamentModalOpen(false)}
-      />
+      {/* BRAND-SCOPED FILAMENT SETTINGS MODAL (Global / Slot #1 OR Per-Slot #2..#16) */}
+      {(() => {
+        const slotIdx = editingFilamentSlotIdx;
+        const isSubSlot = slotIdx !== null && slotIdx > 0 && slotIdx < projectFilaments.length;
+        const activeSlot = isSubSlot ? projectFilaments[slotIdx] : null;
+        const modalPresetName = activeSlot
+          ? activeSlot.presetName || filamentPresetName
+          : filamentPresetName;
+        const modalValues: ParamMap = activeSlot
+          ? {
+              ...filamentValues,
+              ...(activeSlot.profileValues ?? {}),
+              filament_type: activeSlot.material,
+              ...(activeSlot.nozzleTemp !== undefined ? { nozzle_temperature: activeSlot.nozzleTemp } : {}),
+              ...(activeSlot.bedTemp !== undefined
+                ? { textured_plate_temp: activeSlot.bedTemp, hot_plate_temp: activeSlot.bedTemp }
+                : {}),
+              ...(activeSlot.flowRatio !== undefined ? { filament_flow_ratio: activeSlot.flowRatio } : {}),
+              ...(activeSlot.maxVolSpeed !== undefined
+                ? { filament_max_volumetric_speed: activeSlot.maxVolSpeed }
+                : {}),
+              ...(activeSlot.pressureAdvance !== undefined
+                ? { pressure_advance: activeSlot.pressureAdvance }
+                : {}),
+            }
+          : filamentValues;
+        const modalBaseValues: ParamMap =
+          SLICER_PRESETS.filamentPresets.find((p) => p.name === modalPresetName)?.values ??
+          customPresets.filament.find((p) => p.name === modalPresetName)?.values ??
+          baseFilamentValues;
+
+        const handleModalChange = (key: string, value: ParamValue) => {
+          if (!isSubSlot || slotIdx === null) {
+            setFilamentValues((prev) => {
+              const next = { ...prev, [key]: value };
+              setProjectFilaments((fl) => syncPrimarySpoolFromFilamentMap(next, fl, filamentPresetName));
+              return next;
+            });
+            setSliceDirty(true);
+            return;
+          }
+          const nextMap: ParamMap = { ...modalValues, [key]: value };
+          const patch = extractSpoolPatchFromParamMap(nextMap);
+          updateProjectFilament(slotIdx, patch);
+        };
+
+        const handleModalResetKey = (key: string) => {
+          if (!isSubSlot || slotIdx === null) {
+            handleFilamentResetKey(key);
+            return;
+          }
+          const nextMap: ParamMap = { ...modalValues };
+          if (modalBaseValues[key] !== undefined) nextMap[key] = modalBaseValues[key];
+          else delete nextMap[key];
+          const patch = extractSpoolPatchFromParamMap(nextMap);
+          updateProjectFilament(slotIdx, patch);
+        };
+
+        const handleModalResetAll = () => {
+          if (!isSubSlot || slotIdx === null) {
+            const next = { ...baseFilamentValues };
+            setFilamentValues(next);
+            setProjectFilaments((fl) => syncPrimarySpoolFromFilamentMap(next, fl, filamentPresetName));
+            setSliceDirty(true);
+            return;
+          }
+          const patch = extractSpoolPatchFromParamMap({ ...modalBaseValues });
+          updateProjectFilament(slotIdx, patch);
+        };
+
+        const brandBaseTitle = selectedIsBambu
+          ? selectedPrinter?.name ?? 'Bambu Lab'
+          : selectedIsAnycubic
+            ? 'Anycubic Kobra X'
+            : selectedIsFlashForge
+              ? 'FlashForge Creator 5 Pro'
+              : 'Elegoo CC';
+
+        return (
+          <SlicerPresetModal
+            open={filamentModalOpen}
+            title={
+              isSubSlot
+                ? `Filament Settings (#${slotIdx + 1}) — ${brandBaseTitle}`
+                : `Filament Settings — ${brandBaseTitle}`
+            }
+            brandBadge={
+              selectedIsBambu
+                ? `Bambu · ${activeCapability.kinematics === 'corexy' ? 'CoreXY' : 'i3'}`
+                : selectedIsAnycubic
+                  ? 'Anycubic · i3'
+                  : selectedIsFlashForge
+                    ? 'FlashForge · CoreXY'
+                    : 'Elegoo · CoreXY'
+            }
+            presetName={modalPresetName}
+            pages={SLICER_SCHEMA.filamentPages}
+            options={SLICER_SCHEMA.options}
+            values={modalValues}
+            baseValues={modalBaseValues}
+            brandHiddenKeys={brandSchemaFilter.filament}
+            customPresetNames={customPresets.filament.map((p) => p.name)}
+            systemPresetNames={visibleFilamentPresets.map((p) => p.name)}
+            onSelectPreset={(name) => {
+              if (isSubSlot && slotIdx !== null) assignSlotFilamentPreset(slotIdx, name);
+              else selectFilamentPreset(name);
+            }}
+            onSaveOverwrite={() =>
+              handleSaveCustomPreset('filament', modalPresetName, modalValues, slotIdx)
+            }
+            onSaveAsPreset={(name) =>
+              handleSaveCustomPreset('filament', name, modalValues, slotIdx)
+            }
+            onDeletePreset={(name) => {
+              const found = customPresets.filament.find((p) => p.name === name);
+              if (found) {
+                handleDeleteCustomPreset('filament', found.id);
+                const fb = visibleFilamentPresets[0]?.name;
+                if (fb) {
+                  if (isSubSlot && slotIdx !== null) assignSlotFilamentPreset(slotIdx, fb);
+                  else selectFilamentPreset(fb);
+                }
+              }
+            }}
+            onChange={handleModalChange}
+            onResetKey={handleModalResetKey}
+            onResetAll={handleModalResetAll}
+            onClose={() => {
+              setFilamentModalOpen(false);
+              setEditingFilamentSlotIdx(null);
+            }}
+          />
+        );
+      })()}
 
       {/* SLICE HISTORY DRAWER */}
       <SlicerHistoryDrawer
@@ -5079,6 +6399,12 @@ export function SlicerStudioView({
           setPrimeVolumeMm3(d.primeVolumeMm3);
           setFlushIntoInfill(d.flushIntoInfill);
           setFlushIntoSupport(d.flushIntoSupport);
+          setProcessValues((prev) => ({
+            ...prev,
+            enable_prime_tower: d.enablePrimeTower,
+            prime_tower_width: d.primeTowerWidthMm,
+            prime_volume: d.primeVolumeMm3,
+          }));
           setSliceDirty(true);
         }}
       />

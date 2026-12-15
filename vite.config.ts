@@ -37,8 +37,10 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      host: '127.0.0.1',
+      // 0.0.0.0 = cho phép các máy khác trong mạng LAN truy cập (đặt VITE_WEB_HOST=127.0.0.1 để chỉ dùng nội bộ)
+      host: env.VITE_WEB_HOST || '0.0.0.0',
       port: webPort,
+      allowedHosts: true,
       strictPort: true,
       proxy: {
         '/api': {

@@ -30,6 +30,8 @@ interface Props {
   maxChamberTemp: number;
   hasChamberSensor: boolean;
   hasFilamentLoadUnload: boolean;
+  hasHome: boolean;
+  hasAxisJog: boolean;
   nozzleInput: string;
   bedInput: string;
   chamberInput: string;
@@ -56,6 +58,8 @@ export function ConsoleMotionAndFansDeck({
   maxChamberTemp,
   hasChamberSensor,
   hasFilamentLoadUnload,
+  hasHome,
+  hasAxisJog,
   nozzleInput,
   bedInput,
   chamberInput,
@@ -256,198 +260,208 @@ export function ConsoleMotionAndFansDeck({
         </div>
         <div>
           {isStaff ? (
-            <div
-              className={cn(
-                'flex flex-wrap items-center justify-around gap-4 transition-opacity',
-                isPrintActive && 'pointer-events-none opacity-40 select-none',
+            <>
+              {!hasAxisJog && !hasHome && (
+                <p className="mb-3 rounded border border-border/70 bg-background/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                  {bi(
+                    'Dòng máy này không hỗ trợ di chuyển trục / về gốc từ xa qua API LAN (:8898) — vui lòng thao tác trên màn hình máy in.',
+                    'This printer model does not support remote axis jog or homing over its LAN API (:8898) — use the printer touchscreen.',
+                  )}
+                </p>
               )}
-              aria-disabled={isPrintActive}
-            >
-              <fieldset
-                className="relative m-0 flex h-40 w-40 items-center justify-center rounded-full border border-border/80 bg-background p-0"
-                aria-label="XY axis jog ring"
+              <div
+                className={cn(
+                  'flex flex-wrap items-center justify-around gap-4 transition-opacity',
+                  (isPrintActive || (!hasAxisJog && !hasHome)) && 'pointer-events-none opacity-40 select-none',
+                )}
+                aria-disabled={isPrintActive || (!hasAxisJog && !hasHome)}
               >
-                {/* 1px CAD coordinate crosshairs */}
-                <span
-                  className="pointer-events-none absolute inset-x-4 top-1/2 h-px bg-border/60"
-                  aria-hidden="true"
-                />
-                <span
-                  className="pointer-events-none absolute inset-y-4 left-1/2 w-px bg-border/60"
-                  aria-hidden="true"
-                />
-                <span
-                  className="pointer-events-none absolute inset-5 rounded-full border border-dashed border-border/50"
-                  aria-hidden="true"
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={busy}
-                  aria-label={`Move Y +${stepMm}mm`}
-                  title={`Y +${stepMm}mm`}
-                  className="absolute top-1.5"
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'y', deltaMm: stepMm }),
-                    )
-                  }
+                <fieldset
+                  className="relative m-0 flex h-40 w-40 items-center justify-center rounded-full border border-border/80 bg-background p-0"
+                  aria-label="XY axis jog ring"
                 >
-                  <ChevronUp className="h-5 w-5" aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={busy}
-                  aria-label={`Move Y -${stepMm}mm`}
-                  title={`Y -${stepMm}mm`}
-                  className="absolute bottom-1.5"
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'y', deltaMm: -stepMm }),
-                    )
-                  }
-                >
-                  <ChevronDown className="h-5 w-5" aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={busy}
-                  aria-label={`Move X -${stepMm}mm`}
-                  title={`X -${stepMm}mm`}
-                  className="absolute left-1.5"
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'x', deltaMm: -stepMm }),
-                    )
-                  }
-                >
-                  <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={busy}
-                  aria-label={`Move X +${stepMm}mm`}
-                  title={`X +${stepMm}mm`}
-                  className="absolute right-1.5"
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'x', deltaMm: stepMm }),
-                    )
-                  }
-                >
-                  <ChevronRight className="h-5 w-5" aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon"
-                  disabled={busy}
-                  aria-label={bi('Về gốc tất cả các trục', 'Home All Axes')}
-                  title={bi('Về gốc tất cả các trục', 'Home All Axes')}
-                  className="h-12 w-12 rounded-full border-border"
-                  onClick={() => void runAction(() => api.sendCommand(printerId, { action: 'home' }))}
-                >
-                  <Home className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </fieldset>
+                  {/* 1px CAD coordinate crosshairs */}
+                  <span
+                    className="pointer-events-none absolute inset-x-4 top-1/2 h-px bg-border/60"
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="pointer-events-none absolute inset-y-4 left-1/2 w-px bg-border/60"
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="pointer-events-none absolute inset-5 rounded-full border border-dashed border-border/50"
+                    aria-hidden="true"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy || !hasAxisJog}
+                    aria-label={`Move Y +${stepMm}mm`}
+                    title={`Y +${stepMm}mm`}
+                    className="absolute top-1.5"
+                    onClick={() =>
+                      void runAction(() =>
+                        api.sendCommand(printerId, { action: 'move', axis: 'y', deltaMm: stepMm }),
+                      )
+                    }
+                  >
+                    <ChevronUp className="h-5 w-5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy || !hasAxisJog}
+                    aria-label={`Move Y -${stepMm}mm`}
+                    title={`Y -${stepMm}mm`}
+                    className="absolute bottom-1.5"
+                    onClick={() =>
+                      void runAction(() =>
+                        api.sendCommand(printerId, { action: 'move', axis: 'y', deltaMm: -stepMm }),
+                      )
+                    }
+                  >
+                    <ChevronDown className="h-5 w-5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy || !hasAxisJog}
+                    aria-label={`Move X -${stepMm}mm`}
+                    title={`X -${stepMm}mm`}
+                    className="absolute left-1.5"
+                    onClick={() =>
+                      void runAction(() =>
+                        api.sendCommand(printerId, { action: 'move', axis: 'x', deltaMm: -stepMm }),
+                      )
+                    }
+                  >
+                    <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy || !hasAxisJog}
+                    aria-label={`Move X +${stepMm}mm`}
+                    title={`X +${stepMm}mm`}
+                    className="absolute right-1.5"
+                    onClick={() =>
+                      void runAction(() =>
+                        api.sendCommand(printerId, { action: 'move', axis: 'x', deltaMm: stepMm }),
+                      )
+                    }
+                  >
+                    <ChevronRight className="h-5 w-5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="icon"
+                    disabled={busy || !hasHome}
+                    aria-label={bi('Về gốc tất cả các trục', 'Home All Axes')}
+                    title={bi('Về gốc tất cả các trục', 'Home All Axes')}
+                    className="h-12 w-12 rounded-full border-border"
+                    onClick={() => void runAction(() => api.sendCommand(printerId, { action: 'home' }))}
+                  >
+                    <Home className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </fieldset>
 
-              <div className="flex flex-col items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {bi('Trục Z', 'Z Axis')}
-                </span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="w-16"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'z', deltaMm: stepMm }),
-                    )
-                  }
-                >
-                  <ChevronUp className="h-3.5 w-3.5" /> Z+
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-16"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(() => api.sendCommand(printerId, { action: 'home', axes: 'Z' }))
-                  }
-                >
-                  {bi('Về gốc', 'Home')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="w-16"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(() =>
-                      api.sendCommand(printerId, { action: 'move', axis: 'z', deltaMm: -stepMm }),
-                    )
-                  }
-                >
-                  <ChevronDown className="h-3.5 w-3.5" /> Z-
-                </Button>
-              </div>
-
-              {hasFilamentLoadUnload && (
                 <div className="flex flex-col items-center gap-1.5">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {bi('Đầu đùn', 'Extruder')}
+                    {bi('Trục Z', 'Z Axis')}
                   </span>
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
-                    className="w-24"
-                    disabled={busy}
+                    className="w-16"
+                    disabled={busy || !hasAxisJog}
                     onClick={() =>
                       void runAction(() =>
-                        api.sendCommand(printerId, {
-                          action: 'filament',
-                          op: 'load',
-                          slot: editingSlot ?? slots.find((s) => s.status === 'active')?.slot,
-                        }),
+                        api.sendCommand(printerId, { action: 'move', axis: 'z', deltaMm: stepMm }),
                       )
                     }
                   >
-                    <ArrowDownToLine className="h-3.5 w-3.5" /> {bi('Nạp nhựa', 'Load')}
+                    <ChevronUp className="h-3.5 w-3.5" /> Z+
                   </Button>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="w-24"
-                    disabled={busy}
+                    className="w-16"
+                    disabled={busy || !hasHome}
+                    onClick={() =>
+                      void runAction(() => api.sendCommand(printerId, { action: 'home', axes: 'Z' }))
+                    }
+                  >
+                    {bi('Về gốc', 'Home')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="w-16"
+                    disabled={busy || !hasAxisJog}
                     onClick={() =>
                       void runAction(() =>
-                        api.sendCommand(printerId, {
-                          action: 'filament',
-                          op: 'unload',
-                          slot: editingSlot ?? slots.find((s) => s.status === 'active')?.slot,
-                        }),
+                        api.sendCommand(printerId, { action: 'move', axis: 'z', deltaMm: -stepMm }),
                       )
                     }
                   >
-                    <ArrowUpFromLine className="h-3.5 w-3.5" /> {bi('Rút nhựa', 'Unload')}
+                    <ChevronDown className="h-3.5 w-3.5" /> Z-
                   </Button>
                 </div>
-              )}
-            </div>
+
+                {hasFilamentLoadUnload && (
+                  <div className="flex flex-col items-center gap-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {bi('Đầu đùn', 'Extruder')}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="w-24"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(() =>
+                          api.sendCommand(printerId, {
+                            action: 'filament',
+                            op: 'load',
+                            slot: editingSlot ?? slots.find((s) => s.status === 'active')?.slot,
+                          }),
+                        )
+                      }
+                    >
+                      <ArrowDownToLine className="h-3.5 w-3.5" /> {bi('Nạp nhựa', 'Load')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="w-24"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(() =>
+                          api.sendCommand(printerId, {
+                            action: 'filament',
+                            op: 'unload',
+                            slot: editingSlot ?? slots.find((s) => s.status === 'active')?.slot,
+                          }),
+                        )
+                      }
+                    >
+                      <ArrowUpFromLine className="h-3.5 w-3.5" /> {bi('Rút nhựa', 'Unload')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             <p className="text-xs text-muted-foreground">
               {bi(

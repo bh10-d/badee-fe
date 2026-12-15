@@ -3,6 +3,7 @@ import {
   Box,
   Combine,
   Copy,
+  Crosshair,
   Eraser,
   FlipHorizontal,
   LayoutGrid,
@@ -49,6 +50,7 @@ interface Props {
   onRedo: () => void;
   onAddPlate: () => void;
   onAutoOrient: () => void;
+  onCenterSelected?: () => void;
   on2dAutoArrange: () => void;
   onTogglePrimitiveMenu: () => void;
   onCloneSelected: () => void;
@@ -86,6 +88,7 @@ export function SlicerViewportToolbar({
   onRedo,
   onAddPlate,
   onAutoOrient,
+  onCenterSelected,
   on2dAutoArrange,
   onTogglePrimitiveMenu,
   onCloneSelected,
@@ -176,6 +179,17 @@ export function SlicerViewportToolbar({
       >
         <Sparkles className="h-3.5 w-3.5" />
       </button>
+      {onCenterSelected && (
+        <button
+          type="button"
+          title={bi('Đặt vật thể về tâm bàn in (0, 0)', 'Center selected object(s) on plate')}
+          disabled={!selectedStlId || stageMode !== 'prepare'}
+          onClick={onCenterSelected}
+          className="inline-flex h-7 shrink-0 items-center rounded-[3px] px-1.5 hover:bg-studio-elevated hover:text-studio-fg disabled:opacity-35 cursor-pointer"
+        >
+          <Crosshair className="h-3.5 w-3.5" />
+        </button>
+      )}
       <button
         type="button"
         title="2D Auto-Arrange objects on plate (A)"

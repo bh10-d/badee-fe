@@ -1,12 +1,92 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPrimitiveStl, encodePositionsToBinaryStl } from './stl-mesh-ops';
 import {
   decodeTrianglePaintHex,
   encodeTrianglePaintHex,
   exportProjectTo3mf,
+  import3mfProject,
   parseObjToStlBytes,
   readZipEntries,
+  writeZipEntries,
 } from './threemf-io';
+
+interface MockXmlEl {
+  tagName: string;
+  attrs: Record<string, string>;
+  children: MockXmlEl[];
+  text: string;
+  getAttribute(name: string): string | null;
+  getElementsByTagName(name: string): MockXmlEl[];
+  readonly textContent: string;
+}
+
+function createMockXmlEl(tagName: string, attrs: Record<string, string>): MockXmlEl {
+  return {
+    tagName,
+    attrs,
+    children: [],
+    text: '',
+    getAttribute(name: string) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    getElementsByTagName(name: string) {
+      const out: MockXmlEl[] = [];
+      const visit = (node: MockXmlEl) => {
+        for (const c of node.children) {
+          if (c.tagName === name) out.push(c);
+          visit(c);
+        }
+      };
+      visit(this);
+      return out;
+    },
+    get textContent() {
+      return this.text + this.children.map((c) => c.textContent).join('');
+    },
+  };
+}
+
+function parseTestXml(xml: string): MockXmlEl {
+  const cleaned = xml.replace(/<\?[\s\S]*?\?>/g, '').replace(/<!--[\s\S]*?-->/g, '');
+  const root = createMockXmlEl('#document', {});
+  const stack: MockXmlEl[] = [root];
+  const tokenRe = /<(\/)?([A-Za-z0-9_:-]+)([^>]*?)(\/)?>|([^<]+)/g;
+  for (const m of cleaned.matchAll(tokenRe)) {
+    const [, isClose, tag, attrStr, selfClose, text] = m;
+    if (text) {
+      stack[stack.length - 1].text += text;
+      continue;
+    }
+    if (isClose) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const attrs: Record<string, string> = {};
+    for (const am of (attrStr ?? '').matchAll(/([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      attrs[am[1]] = am[2] ?? am[3] ?? '';
+    }
+    const el = createMockXmlEl(tag, attrs);
+    stack[stack.length - 1].children.push(el);
+    if (!selfClose) stack.push(el);
+  }
+  return root;
+}
+
+const origDomParser = globalThis.DOMParser;
+
+beforeAll(() => {
+  if (typeof globalThis.DOMParser === 'undefined') {
+    (globalThis as unknown as { DOMParser: unknown }).DOMParser = class {
+      parseFromString(str: string) {
+        return parseTestXml(str);
+      }
+    };
+  }
+});
+
+afterAll(() => {
+  (globalThis as unknown as { DOMParser: unknown }).DOMParser = origDomParser;
+});
 
 describe('threemf-io', () => {
   it('round-trips BambuStudio paint_color hex nibbles for states 0..16', () => {
@@ -107,5 +187,141 @@ describe('threemf-io', () => {
     const projSettings = JSON.parse(dec.decode(entries.get('Metadata/project_settings.config')));
     expect(projSettings.filament_colour).toEqual(['#111111', '#F97316']);
     expect(projSettings.printable_height).toBe('256');
+  });
+
+  const buildCubeModelXml = (item1Tx: string, item2Tx: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/>
+          <vertex x="10" y="10" z="0"/><vertex x="0" y="10" z="0"/>
+          <vertex x="0" y="0" z="10"/><vertex x="10" y="0" z="10"/>
+          <vertex x="10" y="10" z="10"/><vertex x="0" y="10" z="10"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/><triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+    <object id="2" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+          <vertex x="20" y="10" z="0"/><vertex x="0" y="10" z="0"/>
+          <vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/>
+          <vertex x="20" y="10" z="10"/><vertex x="0" y="10" z="10"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/><triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" transform="${item1Tx}"/>
+    <item objectid="2" transform="${item2Tx}"/>
+  </build>
+</model>`;
+
+  it('parses multi-plate <plate> assignments and normalizes plate-local placements', async () => {
+    const modelXml = buildCubeModelXml(
+      '1 0 0 0 1 0 0 0 1 123 123 0',
+      '0 1 0 -1 0 0 0 0 1 425 118 0',
+    );
+    const modelSettings = `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="name" value="Cube Plate 1"/></object>
+  <object id="2"><metadata key="name" value="Bar Plate 2"/></object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/></model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="2"/>
+    <metadata key="plater_name" value="Lid Plate"/>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+</config>`;
+    const archive = await writeZipEntries([
+      { name: '3D/3dmodel.model', data: modelXml },
+      { name: 'Metadata/model_settings.config', data: modelSettings },
+    ]);
+
+    const imported = await import3mfProject(archive, 'multiplate.3mf', { x: 128, y: 128 });
+    expect(imported.plates).toHaveLength(2);
+    expect(imported.parts).toHaveLength(2);
+
+    const p1 = imported.parts[0];
+    const p2 = imported.parts[1];
+    expect(p1.plateIndex).toBe(1);
+    expect(p2.plateIndex).toBe(2);
+    expect(p2.plateName).toBe('Lid Plate');
+    // Both single-item plates normalize their object's XY center around (0, 0)
+    expect(Math.abs(p1.placement?.x ?? 99)).toBeLessThan(0.5);
+    expect(Math.abs(p1.placement?.y ?? 99)).toBeLessThan(0.5);
+    expect(Math.abs(p2.placement?.x ?? 99)).toBeLessThan(0.5);
+    expect(Math.abs(p2.placement?.y ?? 99)).toBeLessThan(0.5);
+  });
+
+  it('falls back to spatial clustering when <plate> metadata is absent', async () => {
+    const modelXml = buildCubeModelXml(
+      '1 0 0 0 1 0 0 0 1 123 123 0',
+      '1 0 0 0 1 0 0 0 1 400 123 0',
+    );
+    const archive = await writeZipEntries([{ name: '3D/3dmodel.model', data: modelXml }]);
+
+    const imported = await import3mfProject(archive, 'spatial.3mf', { x: 128, y: 128 });
+    expect(imported.plates).toHaveLength(2);
+    expect(imported.parts[0].plateIndex).toBe(1);
+    expect(imported.parts[1].plateIndex).toBe(2);
+    expect(Math.abs(imported.parts[0].placement?.x ?? 99)).toBeLessThan(0.5);
+    expect(Math.abs(imported.parts[1].placement?.x ?? 99)).toBeLessThan(0.5);
+  });
+
+  it('parses per-plate filament_ids and wipe_tower_x/y coordinates for multi-color Prime Tower', async () => {
+    const modelXml = buildCubeModelXml(
+      '1 0 0 0 1 0 0 0 1 123 123 0',
+      '1 0 0 0 1 0 0 0 1 400 123 0',
+    );
+    const modelSettings = `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/></model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="2"/>
+    <metadata key="wipe_tower_x" value="28"/>
+    <metadata key="wipe_tower_y" value="210"/>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+</config>`;
+    const plate2Json = JSON.stringify({
+      plate_name: 'Lid Multi',
+      filament_ids: [0, 2],
+    });
+    const archive = await writeZipEntries([
+      { name: '3D/3dmodel.model', data: modelXml },
+      { name: 'Metadata/model_settings.config', data: modelSettings },
+      { name: 'Metadata/plate_2.json', data: plate2Json },
+    ]);
+
+    const imported = await import3mfProject(archive, 'primetower.3mf', { x: 128, y: 128 });
+    expect(imported.plates).toHaveLength(2);
+    expect(imported.plates[0].filamentIds).toBeUndefined();
+    expect(imported.plates[1].filamentIds).toEqual([1, 3]);
+    expect(imported.plates[1].primeTowerPos).toEqual({ x: -100, y: 82 });
   });
 });

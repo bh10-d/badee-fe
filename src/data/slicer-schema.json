@@ -764,6 +764,44 @@
       ]
     },
     {
+      "id": "setting_overrides",
+      "title": "Setting Overrides",
+      "groups": [
+        {
+          "id": "filament_retraction",
+          "title": "Retraction",
+          "options": [
+            "filament_retraction_length",
+            "filament_z_hop",
+            "filament_z_hop_types",
+            "filament_retract_lift_above",
+            "filament_retract_lift_below",
+            "filament_retract_lift_enforce",
+            "filament_retraction_speed",
+            "filament_deretraction_speed",
+            "filament_retract_restart_extra",
+            "filament_retraction_minimum_travel",
+            "filament_retract_when_changing_layer",
+            "filament_wipe",
+            "filament_wipe_distance",
+            "filament_retract_before_wipe",
+            "filament_long_retractions_when_cut",
+            "filament_retraction_distances_when_cut"
+          ]
+        },
+        {
+          "id": "filament_ironing",
+          "title": "Ironing",
+          "options": [
+            "filament_ironing_flow",
+            "filament_ironing_spacing",
+            "filament_ironing_inset",
+            "filament_ironing_speed"
+          ]
+        }
+      ]
+    },
+    {
       "id": "advanced",
       "title": "Advanced",
       "groups": [
@@ -6666,6 +6704,196 @@
       "min": 10,
       "max": 18,
       "defaultValue": 18
+    },
+    "filament_retraction_length": {
+      "key": "filament_retraction_length",
+      "type": "coFloats",
+      "label": "Length",
+      "tooltip": "Some amount of material in extruder is pulled back to avoid ooze during long travel. Set zero to disable retraction. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "simple"
+    },
+    "filament_z_hop": {
+      "key": "filament_z_hop",
+      "type": "coFloats",
+      "label": "Z-hop height",
+      "tooltip": "Whenever the retraction is done, the nozzle is lifted a little to create clearance between nozzle and the print. It prevents nozzle from hitting the print when travel move. Using spiral lines to lift Z can prevent stringing. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "simple",
+      "min": 0,
+      "max": 5
+    },
+    "filament_z_hop_types": {
+      "key": "filament_z_hop_types",
+      "type": "coEnums",
+      "label": "Z-hop type",
+      "tooltip": "Type of Z-hop. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "advanced",
+      "enumValues": [
+        "Auto Lift",
+        "Normal Lift",
+        "Slope Lift",
+        "Spiral Lift"
+      ],
+      "enumLabels": [
+        "Auto",
+        "Normal",
+        "Slope",
+        "Spiral"
+      ]
+    },
+    "filament_retract_lift_above": {
+      "key": "filament_retract_lift_above",
+      "type": "coFloats",
+      "label": "Only lift Z above",
+      "tooltip": "If you set this to a positive value, Z lift will only take place above the specified absolute Z. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced"
+    },
+    "filament_retract_lift_below": {
+      "key": "filament_retract_lift_below",
+      "type": "coFloats",
+      "label": "Only lift Z below",
+      "tooltip": "If you set this to a positive value, Z lift will only take place below the specified absolute Z. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced"
+    },
+    "filament_retract_lift_enforce": {
+      "key": "filament_retract_lift_enforce",
+      "type": "coEnums",
+      "label": "On surfaces",
+      "tooltip": "Enforce Z-Hop behavior. This setting is impacted by the above settings (Only lift Z above/below). (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "advanced",
+      "enumValues": [
+        "All Surfaces",
+        "Top Only",
+        "Bottom Only",
+        "Top and Bottom"
+      ],
+      "enumLabels": [
+        "All Surfaces",
+        "Top Only",
+        "Bottom Only",
+        "Top and Bottom"
+      ]
+    },
+    "filament_retraction_speed": {
+      "key": "filament_retraction_speed",
+      "type": "coFloats",
+      "label": "Retraction Speed",
+      "tooltip": "Speed for retracting filament from the nozzle. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm/s",
+      "mode": "advanced"
+    },
+    "filament_deretraction_speed": {
+      "key": "filament_deretraction_speed",
+      "type": "coFloats",
+      "label": "De-retraction Speed",
+      "tooltip": "Speed for reloading filament into the nozzle. Zero means same speed of retraction. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm/s",
+      "mode": "advanced"
+    },
+    "filament_retract_restart_extra": {
+      "key": "filament_retract_restart_extra",
+      "type": "coFloats",
+      "label": "Extra length on restart",
+      "tooltip": "When the retraction is compensated after the travel move, the extruder will push this additional amount of filament. This setting is rarely needed. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced"
+    },
+    "filament_retraction_minimum_travel": {
+      "key": "filament_retraction_minimum_travel",
+      "type": "coFloats",
+      "label": "Travel distance threshold",
+      "tooltip": "Only trigger retraction when the travel distance is longer than this threshold. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced"
+    },
+    "filament_retract_when_changing_layer": {
+      "key": "filament_retract_when_changing_layer",
+      "type": "coBools",
+      "label": "Retract when change layer",
+      "tooltip": "Force a retraction when changes layer. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "advanced"
+    },
+    "filament_wipe": {
+      "key": "filament_wipe",
+      "type": "coBools",
+      "label": "Wipe while retracting",
+      "tooltip": "Move nozzle along the last extrusion path when retracting to clean any leaked material on the nozzle. This can minimize blobs when printing a new part after traveling. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "advanced"
+    },
+    "filament_wipe_distance": {
+      "key": "filament_wipe_distance",
+      "type": "coFloats",
+      "label": "Wipe Distance",
+      "tooltip": "Describe how long the nozzle will move along the last path when retracting.\n\nDepending on how long the wipe operation lasts, how fast and long the extruder/filament retraction settings are, a retraction move may be needed to retract the remaining filament.\n\nSetting a value in the retract amount before wipe setting below will perform any excess retraction before the wipe, else it will be performed after. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced",
+      "min": 0
+    },
+    "filament_retract_before_wipe": {
+      "key": "filament_retract_before_wipe",
+      "type": "coPercents",
+      "label": "Retract amount before wipe",
+      "tooltip": "The length of fast retraction before wipe, relative to retraction length. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "%",
+      "mode": "advanced"
+    },
+    "filament_long_retractions_when_cut": {
+      "key": "filament_long_retractions_when_cut",
+      "type": "coBools",
+      "label": "Long retraction when cut (beta)",
+      "tooltip": "Experimental feature: Retracting and cutting off the filament at a longer distance during changes to minimize purge. While this reduces flush significantly, it may also raise the risk of nozzle clogs or other printing problems. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "develop"
+    },
+    "filament_retraction_distances_when_cut": {
+      "key": "filament_retraction_distances_when_cut",
+      "type": "coFloats",
+      "label": "Retraction distance when cut",
+      "tooltip": "Experimental feature: Retraction length before cutting off during filament change. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "mode": "develop",
+      "min": 10,
+      "max": 18
+    },
+    "filament_ironing_flow": {
+      "key": "filament_ironing_flow",
+      "type": "coPercent",
+      "label": "Ironing flow",
+      "tooltip": "The amount of material to extrude during ironing. Relative to flow of normal layer height. Too high value results in overextrusion on the surface. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "%",
+      "mode": "advanced",
+      "min": 0,
+      "max": 100
+    },
+    "filament_ironing_spacing": {
+      "key": "filament_ironing_spacing",
+      "type": "coFloat",
+      "label": "Ironing line spacing",
+      "tooltip": "The distance between the lines of ironing. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced",
+      "min": 0,
+      "max": 1
+    },
+    "filament_ironing_inset": {
+      "key": "filament_ironing_inset",
+      "type": "coFloat",
+      "label": "Ironing inset",
+      "tooltip": "The distance to keep from the edges. A value of 0 sets this to half of the nozzle diameter. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm",
+      "mode": "advanced",
+      "min": 0,
+      "max": 100
+    },
+    "filament_ironing_speed": {
+      "key": "filament_ironing_speed",
+      "type": "coFloat",
+      "label": "Ironing speed",
+      "tooltip": "Print speed of ironing lines. (Filament override â€” Ä‘á»ƒ trá»‘ng Ä‘á»ƒ dÃ¹ng giÃ¡ trá»‹ cá»§a mÃ¡y in / tiáº¿n trÃ¬nh.)",
+      "unit": "mm/s",
+      "mode": "advanced",
+      "min": 1
     }
   }
 }

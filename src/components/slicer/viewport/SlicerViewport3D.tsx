@@ -65,6 +65,7 @@ export default function SlicerViewport3D({
   onMoveStlToPlate,
   stlItems,
   selectedId,
+  selectedIds,
   onSelectId,
   gizmoTool,
   arrangeSignal,
@@ -79,6 +80,8 @@ export default function SlicerViewport3D({
   projectFilaments = [],
   bedType = 'Textured PEI Plate',
   primeTower = null,
+  primeTowers,
+  onPrimeTowerMove,
   paintConfig,
   showTravel = false,
   showSeams = false,
@@ -95,7 +98,9 @@ export default function SlicerViewport3D({
   onLayOnFace,
   onTransformChange,
   externalTransform,
+  externalTransforms,
   arrangePositions = null,
+  onContextMenuRequest,
   onRegisterThumbnailCapture,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -123,10 +128,18 @@ export default function SlicerViewport3D({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const orbitRef = useRef<OrbitControls | null>(null);
   const transformRef = useRef<TransformControls | null>(null);
+  const multiPivotRef = useRef<THREE.Group | null>(null);
   const transformRafRef = useRef<number | null>(null);
-  const pendingTransformRef = useRef<{ id: string; t: ObjectTransform } | null>(null);
+  const pendingTransformsRef = useRef<Map<string, ObjectTransform>>(new Map());
+  const effectiveSelectedIds =
+    selectedIds && selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+  const selectedIdsRef = useRef<string[]>(effectiveSelectedIds);
+  selectedIdsRef.current = effectiveSelectedIds;
+  const selectedIdsSig = effectiveSelectedIds.join('|');
   const gizmoToolRef = useRef<GizmoTool>(gizmoTool);
   gizmoToolRef.current = gizmoTool;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const onSelectRef = useRef(onSelectId);
   onSelectRef.current = onSelectId;
   const onSelectPlateRef = useRef(onSelectPlate);
@@ -143,6 +156,13 @@ export default function SlicerViewport3D({
   onPaintTrianglesRef.current = onPaintTriangles;
   const onLayOnFaceRef = useRef(onLayOnFace);
   onLayOnFaceRef.current = onLayOnFace;
+  const onContextMenuRequestRef = useRef(onContextMenuRequest);
+  onContextMenuRequestRef.current = onContextMenuRequest;
+  const onPrimeTowerMoveRef = useRef(onPrimeTowerMove);
+  onPrimeTowerMoveRef.current = onPrimeTowerMove;
+  const ptHitMeshesRef = useRef<THREE.Mesh[]>([]);
+  const buildVolumeRef = useRef(buildVolume);
+  buildVolumeRef.current = buildVolume;
   const paintConfigRef = useRef<PaintToolConfig>(
     paintConfig ?? {
       mode: 'brush',
@@ -211,16 +231,33 @@ export default function SlicerViewport3D({
     }
   };
 
-  /** Updates the crisp white 4-corner selection bracket around the selected STL on the bed */
-  const updateSelectionBracket = (mesh: THREE.Mesh | null) => {
+  const getOwnerPlateOffset = (stlId: string) => {
+    const owner = platesRef.current.find((p) => p.stlIds.includes(stlId));
+    if (owner) {
+      const off = plateOffsetsRef.current.get(owner.id);
+      if (off) return off;
+    }
+    return plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0, index: 1 };
+  };
+
+  /** Updates the crisp white 4-corner selection bracket around one or more selected STLs on the bed */
+  const updateSelectionBracket = (target: THREE.Mesh | THREE.Mesh[] | null) => {
     const bracket = selectionBracketRef.current;
     if (!bracket) return;
-    if (!mesh) {
+    const meshes = Array.isArray(target) ? target : target ? [target] : [];
+    if (meshes.length === 0) {
       bracket.visible = false;
       return;
     }
-    mesh.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(mesh);
+    const box = new THREE.Box3();
+    for (const mesh of meshes) {
+      mesh.updateMatrixWorld(true);
+      box.union(new THREE.Box3().setFromObject(mesh));
+    }
+    if (box.isEmpty()) {
+      bracket.visible = false;
+      return;
+    }
     const pad = 4;
     const minX = box.min.x - pad;
     const maxX = box.max.x + pad;
@@ -291,14 +328,15 @@ export default function SlicerViewport3D({
   const emitTransform = (mesh: THREE.Mesh, immediate = false) => {
     const id = String(mesh.userData.stlId ?? '');
     if (!id || !onTransformRef.current) return;
+    const off = getOwnerPlateOffset(id);
     const radToDeg = 180 / Math.PI;
     // Extract exact STL-space rotation (undoing the -90° X plate display tilt without Euler gimbal lock)
     const undoPlateQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
     const stlQ = undoPlateQ.multiply(mesh.quaternion.clone());
     const stlEuler = new THREE.Euler().setFromQuaternion(stlQ, 'XYZ');
     const t: ObjectTransform = {
-      posX: Math.round(mesh.position.x * 10) / 10,
-      posY: Math.round(-mesh.position.z * 10) / 10,
+      posX: Math.round((mesh.position.x - off.x) * 10) / 10,
+      posY: Math.round(-(mesh.position.z - off.z) * 10) / 10,
       posZ: Math.round(mesh.position.y * 10) / 10,
       rotX: Math.round(stlEuler.x * radToDeg * 10) / 10,
       rotY: Math.round(stlEuler.y * radToDeg * 10) / 10,
@@ -308,21 +346,19 @@ export default function SlicerViewport3D({
       scaleZ: Math.round(mesh.scale.z * 1000) / 10,
     };
     if (immediate) {
-      if (transformRafRef.current !== null) {
-        cancelAnimationFrame(transformRafRef.current);
-        transformRafRef.current = null;
-      }
-      pendingTransformRef.current = null;
+      pendingTransformsRef.current.delete(id);
       onTransformRef.current(id, t);
       return;
     }
-    pendingTransformRef.current = { id, t };
+    pendingTransformsRef.current.set(id, t);
     if (transformRafRef.current === null) {
       transformRafRef.current = requestAnimationFrame(() => {
         transformRafRef.current = null;
-        const pending = pendingTransformRef.current;
-        pendingTransformRef.current = null;
-        if (pending) onTransformRef.current?.(pending.id, pending.t);
+        const entries = Array.from(pendingTransformsRef.current.entries());
+        pendingTransformsRef.current.clear();
+        for (const [eid, et] of entries) {
+          onTransformRef.current?.(eid, et);
+        }
       });
     }
   };
@@ -382,6 +418,10 @@ export default function SlicerViewport3D({
     transform.setSize(0.75);
     scene.add(transform.getHelper());
     transformRef.current = transform;
+
+    const multiPivot = new THREE.Group();
+    scene.add(multiPivot);
+    multiPivotRef.current = multiPivot;
 
     // Balanced studio 3-point + hemisphere lighting so both STL models & 3D extrusion strands have crisp depth
     scene.add(new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.62));
@@ -482,9 +522,81 @@ export default function SlicerViewport3D({
     selectionBracketRef.current = bracketLines;
     disposables.push(bracketGeo, bracketMat);
 
+    type MultiPivotSnapshot = {
+      pivotInitPos: THREE.Vector3;
+      items: Array<{
+        id: string;
+        mesh: THREE.Mesh;
+        pos: THREE.Vector3;
+        quat: THREE.Quaternion;
+        scale: THREE.Vector3;
+      }>;
+    };
+
+    const syncMultiPivotFromMeshes = (meshes: THREE.Mesh[]) => {
+      const box = new THREE.Box3();
+      for (const m of meshes) {
+        m.updateMatrixWorld(true);
+        box.union(new THREE.Box3().setFromObject(m));
+      }
+      const center = new THREE.Vector3();
+      if (!box.isEmpty()) box.getCenter(center);
+      multiPivot.position.copy(center);
+      multiPivot.quaternion.identity();
+      multiPivot.scale.set(1, 1, 1);
+      multiPivot.updateMatrixWorld(true);
+      const snapshot: MultiPivotSnapshot = {
+        pivotInitPos: center.clone(),
+        items: meshes.map((m) => ({
+          id: String(m.userData.stlId ?? ''),
+          mesh: m,
+          pos: m.position.clone(),
+          quat: m.quaternion.clone(),
+          scale: m.scale.clone(),
+        })),
+      };
+      multiPivot.userData.snapshot = snapshot;
+      return snapshot;
+    };
+
+    const applyMultiPivotToItems = (immediate = false) => {
+      const snap = multiPivot.userData.snapshot as MultiPivotSnapshot | undefined;
+      if (!snap || snap.items.length === 0) return;
+      const deltaPos = multiPivot.position.clone().sub(snap.pivotInitPos);
+      const deltaQuat = multiPivot.quaternion.clone();
+      const deltaScale = multiPivot.scale.clone();
+      const movedMeshes: THREE.Mesh[] = [];
+      for (const item of snap.items) {
+        const rel = item.pos.clone().sub(snap.pivotInitPos);
+        rel.multiply(deltaScale).applyQuaternion(deltaQuat);
+        item.mesh.position.copy(snap.pivotInitPos).add(rel).add(deltaPos);
+        item.mesh.quaternion.copy(deltaQuat).multiply(item.quat);
+        item.mesh.scale.copy(item.scale).multiply(deltaScale);
+        snapMeshToBed(item.mesh);
+        emitTransform(item.mesh, immediate);
+        movedMeshes.push(item.mesh);
+      }
+      updateSelectionBracket(movedMeshes);
+    };
+
+    const findBestPlateForPoint = (x: number, z: number) => {
+      let bestPlateId = activePlateIdRef.current;
+      let bestDist = Infinity;
+      for (const [pid, off] of plateOffsetsRef.current.entries()) {
+        const d = Math.hypot(x - off.x, z - off.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPlateId = pid;
+        }
+      }
+      return bestPlateId;
+    };
+
     orbit.addEventListener('change', renderOnce);
     transform.addEventListener('change', () => {
-      if (transform.object && transform.object instanceof THREE.Mesh) {
+      if (transform.object === multiPivot) {
+        applyMultiPivotToItems(false);
+      } else if (transform.object && transform.object instanceof THREE.Mesh) {
         // Keep object glued to build plate Z=0 (never floats or sinks!)
         snapMeshToBed(transform.object);
         updateSelectionBracket(transform.object);
@@ -494,6 +606,23 @@ export default function SlicerViewport3D({
     });
     transform.addEventListener('dragging-changed', (ev) => {
       orbit.enabled = !ev.value;
+      if (transform.object === multiPivot) {
+        const snap = multiPivot.userData.snapshot as MultiPivotSnapshot | undefined;
+        if (ev.value && snap) {
+          syncMultiPivotFromMeshes(snap.items.map((it) => it.mesh));
+        } else if (!ev.value && snap) {
+          applyMultiPivotToItems(true);
+          const itemMeshes = snap.items.map((it) => it.mesh);
+          syncMultiPivotFromMeshes(itemMeshes);
+          const ids = snap.items.map((it) => it.id).filter(Boolean);
+          if (ids.length > 0 && platesRef.current.length > 1) {
+            const bestPlateId = findBestPlateForPoint(multiPivot.position.x, multiPivot.position.z);
+            onMoveStlToPlateRef.current?.(ids, bestPlateId);
+          }
+          renderOnce();
+        }
+        return;
+      }
       if (!ev.value && transform.object && transform.object instanceof THREE.Mesh) {
         snapMeshToBed(transform.object);
         updateSelectionBracket(transform.object);
@@ -501,15 +630,10 @@ export default function SlicerViewport3D({
         // Transfer object to whichever plate it was dropped onto
         const stlId = String(transform.object.userData.stlId ?? '');
         if (stlId && platesRef.current.length > 1) {
-          let bestPlateId = activePlateIdRef.current;
-          let bestDist = Infinity;
-          for (const [pid, off] of plateOffsetsRef.current.entries()) {
-            const d = Math.hypot(transform.object.position.x - off.x, transform.object.position.z - off.z);
-            if (d < bestDist) {
-              bestDist = d;
-              bestPlateId = pid;
-            }
-          }
+          const bestPlateId = findBestPlateForPoint(
+            transform.object.position.x,
+            transform.object.position.z,
+          );
           onMoveStlToPlateRef.current?.(stlId, bestPlateId);
         }
         renderOnce();
@@ -522,9 +646,17 @@ export default function SlicerViewport3D({
     const hitPoint = new THREE.Vector3();
     let downX = 0;
     let downY = 0;
-    let draggingMesh: THREE.Mesh | null = null;
+    let draggingItems: Array<{ mesh: THREE.Mesh; offset: THREE.Vector3 }> = [];
+    let draggingPrimeTower: {
+      group: THREE.Group;
+      plateId: string;
+      offX: number;
+      offZ: number;
+      halfW: number;
+      halfD: number;
+      offset: THREE.Vector3;
+    } | null = null;
     let paintingDrag = false;
-    const dragOffset = new THREE.Vector3();
 
     const setPointerFromEvent = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -593,7 +725,7 @@ export default function SlicerViewport3D({
           return;
         }
       }
-      // Direct Bed-Surface Drag in Select/Orbit mode (skip when Shift/Ctrl held so Shift+Left-Drag pans camera freely)
+      // Direct Bed-Surface Drag in Select/Orbit mode (skip when Shift/Ctrl held so Shift+Left-Drag pans camera freely or Ctrl/Shift clicks select)
       if (
         e.button === 0 &&
         !e.shiftKey &&
@@ -607,14 +739,53 @@ export default function SlicerViewport3D({
         const hits = raycaster.intersectObjects(stlGroup.children, false);
         if (hits.length > 0 && raycaster.ray.intersectPlane(bedPlane, hitPoint)) {
           const mesh = hits[0].object as THREE.Mesh;
-          draggingMesh = mesh;
-          dragOffset.set(mesh.position.x - hitPoint.x, 0, mesh.position.z - hitPoint.z);
-          orbit.enabled = false;
           const hitId = String(mesh.userData.stlId ?? '');
-          if (hitId) {
-            onSelectRef.current(hitId);
-            updateSelectionBracket(mesh);
-            emitTransform(mesh, true);
+          const curSel = selectedIdsRef.current;
+          if (curSel.length > 1 && hitId && curSel.includes(hitId)) {
+            const selMeshes = curSel
+              .map((sid) => meshMapRef.current.get(sid))
+              .filter((m): m is THREE.Mesh => Boolean(m));
+            draggingItems = selMeshes.map((m) => ({
+              mesh: m,
+              offset: new THREE.Vector3(m.position.x - hitPoint.x, 0, m.position.z - hitPoint.z),
+            }));
+            orbit.enabled = false;
+            updateSelectionBracket(selMeshes);
+            renderOnce();
+          } else {
+            draggingItems = [
+              {
+                mesh,
+                offset: new THREE.Vector3(mesh.position.x - hitPoint.x, 0, mesh.position.z - hitPoint.z),
+              },
+            ];
+            orbit.enabled = false;
+            if (hitId) {
+              onSelectRef.current(hitId);
+              updateSelectionBracket(mesh);
+              emitTransform(mesh, true);
+              renderOnce();
+            }
+          }
+          return;
+        }
+        // Also support dragging multi-color Prime Tower directly on its plate
+        const ptHits = raycaster.intersectObjects(ptHitMeshesRef.current, false);
+        if (ptHits.length > 0 && raycaster.ray.intersectPlane(bedPlane, hitPoint)) {
+          const hitMesh = ptHits[0].object as THREE.Mesh;
+          const ptGroup = hitMesh.parent as THREE.Group | null;
+          const plateId = String(hitMesh.userData.primeTowerPlateId ?? '');
+          if (ptGroup && plateId) {
+            draggingPrimeTower = {
+              group: ptGroup,
+              plateId,
+              offX: Number(hitMesh.userData.ptPlateOffX ?? 0),
+              offZ: Number(hitMesh.userData.ptPlateOffZ ?? 0),
+              halfW: Number(hitMesh.userData.ptHalfW ?? 18),
+              halfD: Number(hitMesh.userData.ptHalfD ?? 12),
+              offset: new THREE.Vector3(ptGroup.position.x - hitPoint.x, 0, ptGroup.position.z - hitPoint.z),
+            };
+            orbit.enabled = false;
             renderOnce();
           }
         }
@@ -632,15 +803,34 @@ export default function SlicerViewport3D({
         }
         return;
       }
-      if (!draggingMesh) return;
+      if (draggingPrimeTower) {
+        setPointerFromEvent(e);
+        raycaster.setFromCamera(pointer, camera);
+        if (raycaster.ray.intersectPlane(bedPlane, hitPoint)) {
+          const bv = buildVolumeRef.current;
+          const minX = draggingPrimeTower.offX - bv.x / 2 + draggingPrimeTower.halfW + 4;
+          const maxX = draggingPrimeTower.offX + bv.x / 2 - draggingPrimeTower.halfW - 4;
+          const minZ = draggingPrimeTower.offZ - bv.y / 2 + draggingPrimeTower.halfD + 4;
+          const maxZ = draggingPrimeTower.offZ + bv.y / 2 - draggingPrimeTower.halfD - 4;
+          draggingPrimeTower.group.position.x = Math.max(minX, Math.min(maxX, hitPoint.x + draggingPrimeTower.offset.x));
+          draggingPrimeTower.group.position.z = Math.max(minZ, Math.min(maxZ, hitPoint.z + draggingPrimeTower.offset.z));
+          renderOnce();
+        }
+        return;
+      }
+      if (draggingItems.length === 0) return;
       setPointerFromEvent(e);
       raycaster.setFromCamera(pointer, camera);
       if (raycaster.ray.intersectPlane(bedPlane, hitPoint)) {
-        draggingMesh.position.x = hitPoint.x + dragOffset.x;
-        draggingMesh.position.z = hitPoint.z + dragOffset.z;
-        snapMeshToBed(draggingMesh);
-        updateSelectionBracket(draggingMesh);
-        emitTransform(draggingMesh);
+        const draggedMeshes: THREE.Mesh[] = [];
+        for (const item of draggingItems) {
+          item.mesh.position.x = hitPoint.x + item.offset.x;
+          item.mesh.position.z = hitPoint.z + item.offset.z;
+          snapMeshToBed(item.mesh);
+          emitTransform(item.mesh);
+          draggedMeshes.push(item.mesh);
+        }
+        updateSelectionBracket(draggedMeshes);
         renderOnce();
       }
     };
@@ -651,31 +841,49 @@ export default function SlicerViewport3D({
         orbit.enabled = true;
         return;
       }
-      if (draggingMesh) {
-        const dropped = draggingMesh;
-        draggingMesh = null;
+      if (draggingPrimeTower) {
+        const droppedPt = draggingPrimeTower;
+        draggingPrimeTower = null;
         orbit.enabled = true;
-        snapMeshToBed(dropped);
-        updateSelectionBracket(dropped);
-        emitTransform(dropped, true);
-        // Transfer object to whichever plate it was dragged onto
-        const stlId = String(dropped.userData.stlId ?? '');
-        if (stlId && platesRef.current.length > 1) {
-          let bestPlateId = activePlateIdRef.current;
-          let bestDist = Infinity;
-          for (const [pid, off] of plateOffsetsRef.current.entries()) {
-            const d = Math.hypot(dropped.position.x - off.x, dropped.position.z - off.z);
-            if (d < bestDist) {
-              bestDist = d;
-              bestPlateId = pid;
-            }
-          }
-          onMoveStlToPlateRef.current?.(stlId, bestPlateId);
+        const localX = Math.round((droppedPt.group.position.x - droppedPt.offX) * 10) / 10;
+        const localY = Math.round(-(droppedPt.group.position.z - droppedPt.offZ) * 10) / 10;
+        onPrimeTowerMoveRef.current?.(droppedPt.plateId, localX, localY);
+        renderOnce();
+        return;
+      }
+      if (draggingItems.length > 0) {
+        const dropped = draggingItems;
+        draggingItems = [];
+        orbit.enabled = true;
+        const droppedMeshes: THREE.Mesh[] = [];
+        const droppedIds: string[] = [];
+        let sumX = 0;
+        let sumZ = 0;
+        for (const item of dropped) {
+          snapMeshToBed(item.mesh);
+          emitTransform(item.mesh, true);
+          droppedMeshes.push(item.mesh);
+          const sid = String(item.mesh.userData.stlId ?? '');
+          if (sid) droppedIds.push(sid);
+          sumX += item.mesh.position.x;
+          sumZ += item.mesh.position.z;
+        }
+        updateSelectionBracket(droppedMeshes);
+        // Transfer object(s) to whichever plate they were dragged onto
+        if (droppedIds.length > 0 && platesRef.current.length > 1) {
+          const avgX = sumX / dropped.length;
+          const avgZ = sumZ / dropped.length;
+          const bestPlateId = findBestPlateForPoint(avgX, avgZ);
+          onMoveStlToPlateRef.current?.(
+            droppedIds.length === 1 ? droppedIds[0] : droppedIds,
+            bestPlateId,
+          );
         }
         renderOnce();
         return;
       }
 
+      if (e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       if (!stlGroup.visible) return;
       setPointerFromEvent(e);
@@ -751,10 +959,11 @@ export default function SlicerViewport3D({
         const mesh = hits[0].object as THREE.Mesh;
         const hitId = String(mesh.userData.stlId ?? '');
         if (hitId) {
-          onSelectRef.current(hitId);
+          const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+          onSelectRef.current(hitId, { additive });
           emitTransform(mesh, true);
         }
-      } else {
+      } else if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
         // Check if user clicked on another build plate in the 3D multi-plate grid
         const plateHits = raycaster.intersectObjects(plateHitMeshesRef.current, false);
         if (plateHits.length > 0) {
@@ -833,7 +1042,25 @@ export default function SlicerViewport3D({
       if (hitPt) animateCameraFocus(hitPt);
     };
 
-    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      if (modeRef.current !== 'prepare' || !stlGroup.visible) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(stlGroup.children, false);
+      const hitId = hits.length > 0 ? String(hits[0].object.userData.stlId ?? '') || null : null;
+      if (hitId && !selectedIdsRef.current.includes(hitId)) {
+        onSelectRef.current(hitId);
+      }
+      onContextMenuRequestRef.current?.({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        stlId: hitId,
+      });
+    };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
@@ -1318,7 +1545,20 @@ export default function SlicerViewport3D({
     let newlyAdded = false;
     const newlyAddedIds = new Set<string>();
     stlItems.forEach((item) => {
-      if (map.has(item.id)) return;
+      const existing = map.get(item.id);
+      const off = getOwnerPlateOffset(item.id);
+      if (existing) {
+        // Shift existing mesh if plate layout offsets changed (e.g. adding Plate 2 splits centered Plate 1 left)
+        const prevX = Number(existing.userData.plateOffsetX ?? off.x);
+        const prevZ = Number(existing.userData.plateOffsetZ ?? off.z);
+        if (Math.abs(off.x - prevX) > 0.01 || Math.abs(off.z - prevZ) > 0.01) {
+          existing.position.x += off.x - prevX;
+          existing.position.z += off.z - prevZ;
+          existing.userData.plateOffsetX = off.x;
+          existing.userData.plateOffsetZ = off.z;
+        }
+        return;
+      }
       newlyAdded = true;
       newlyAddedIds.add(item.id);
       const geo = new THREE.BufferGeometry();
@@ -1336,12 +1576,18 @@ export default function SlicerViewport3D({
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.userData.stlId = item.id;
+      mesh.userData.plateOffsetX = off.x;
+      mesh.userData.plateOffsetZ = off.z;
       if (item.initialTransform) {
         const tr = item.initialTransform;
-        mesh.position.set(tr.posX ?? 0, tr.posZ ?? 0, -(tr.posY ?? 0));
+        mesh.position.set(off.x + (tr.posX ?? 0), tr.posZ ?? 0, off.z - (tr.posY ?? 0));
       }
       stlGroup.add(mesh);
       map.set(item.id, mesh);
+      if (item.initialTransform) {
+        if ((item.role ?? 'normal') === 'normal') snapMeshToBed(mesh);
+        emitTransform(mesh, true);
+      }
     });
 
     // Update per-triangle vertex colors, role transparency (negative/modifier), and painted faces live!
@@ -1378,6 +1624,8 @@ export default function SlicerViewport3D({
       }
       mat.needsUpdate = true;
 
+      const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      const posArr = posAttr?.array as Float32Array | undefined;
       const colorAttr = mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       if (!colorAttr) return;
       const arr = colorAttr.array as Float32Array;
@@ -1385,6 +1633,7 @@ export default function SlicerViewport3D({
       const pc = item.paintColor;
       const ps = item.paintSupport;
       const pm = item.paintSeam;
+      const layerRanges = item.layerRanges?.filter((lr) => lr.extruder && lr.extruder > 0) ?? [];
       const showSupOverlay = gizmoTool === 'paint_support';
       const showSeamOverlay = gizmoTool === 'paint_seam';
 
@@ -1397,6 +1646,15 @@ export default function SlicerViewport3D({
             col = pm[t] === 1 ? seamEnforceCol : seamBlockCol;
           } else if (pc?.[t]) {
             col = filColorCache.get(pc[t]) ?? tmpColor;
+          } else if (layerRanges.length > 0 && posArr) {
+            const zBase = t * 9;
+            const avgZ = (posArr[zBase + 2] + posArr[zBase + 5] + posArr[zBase + 8]) / 3;
+            for (const lr of layerRanges) {
+              if (avgZ >= lr.minZ - 0.05 && avgZ <= lr.maxZ + 0.05 && lr.extruder) {
+                col = filColorCache.get(lr.extruder) ?? tmpColor;
+                break;
+              }
+            }
           }
         }
         const b = t * 9;
@@ -1452,65 +1710,133 @@ export default function SlicerViewport3D({
     renderOnceRef.current?.();
   }, [stlItems, platesSig, activePlateId, projectFilaments, gizmoTool]);
 
-  // 3B. Multi-Color Prime Tower 3D visualization on active bed (Prepare mode)
+  // 3B. Multi-Color Prime Tower 3D visualization per plate (Prepare mode — matches OrcaSlicer / Anycubic Slicer Next)
+  const primeTowersSig = (primeTowers ?? [])
+    .map((pt) => `${pt.plateId}:${pt.widthMm}:${pt.heightMm}:${pt.posX}:${pt.posY}:${pt.filamentColors.join(',')}`)
+    .join('|');
+
   useEffect(() => {
     const ptGroup = primeTowerGroupRef.current;
     if (!ptGroup) return;
+    ptHitMeshesRef.current = [];
+    const disposeObjectTree = (obj: THREE.Object3D) => {
+      for (const ch of obj.children) disposeObjectTree(ch);
+      const m = obj as THREE.Mesh | THREE.LineSegments;
+      m.geometry?.dispose?.();
+      if (Array.isArray(m.material)) {
+        for (const mat of m.material) mat.dispose();
+      } else m.material?.dispose?.();
+    };
     while (ptGroup.children.length > 0) {
-      const ch = ptGroup.children[0] as THREE.Mesh | THREE.LineSegments;
+      const ch = ptGroup.children[0];
       ptGroup.remove(ch);
-      ch.geometry?.dispose?.();
-      if (Array.isArray(ch.material)) {
-        for (const m of ch.material) m.dispose();
-      } else ch.material?.dispose?.();
+      disposeObjectTree(ch);
     }
-    if (mode === 'prepare' && primeTower?.enabled && projectFilaments.length > 1) {
-      const w = Math.max(15, Math.min(70, primeTower.widthMm || 35));
-      const d = Math.max(15, Math.min(45, Math.round(w * 0.65)));
-      const h = 18;
-      const boxGeo = new THREE.BoxGeometry(w, h, d);
-      const boxMat = new THREE.MeshStandardMaterial({
-        color: isBambu ? 0x00ae42 : 0x3b82f6,
+
+    if (mode !== 'prepare') {
+      renderOnceRef.current?.();
+      return;
+    }
+
+    const towersToRender =
+      primeTowers && primeTowers.length > 0
+        ? primeTowers
+        : primeTower?.enabled && projectFilaments.length > 1
+          ? [
+              {
+                plateId: activePlateId,
+                widthMm: primeTower.widthMm || 35,
+                heightMm: 18,
+                filamentColors: projectFilaments.slice(0, 4).map((f) => f.colorHex || '#3b82f6'),
+                posX: -buildVolume.x / 2 + Math.max(15, Math.min(70, primeTower.widthMm || 35)) / 2 + 12,
+                posY: buildVolume.y / 2 - Math.max(15, Math.min(45, Math.round((primeTower.widthMm || 35) * 0.65))) / 2 - 12,
+              },
+            ]
+          : [];
+
+    for (const pt of towersToRender) {
+      const off = plateOffsets.get(pt.plateId);
+      if (!off) continue;
+      const w = Math.max(15, Math.min(70, pt.widthMm || 35));
+      const d = Math.max(15, Math.min(45, pt.depthMm ?? Math.round(w * 0.65)));
+      const h = Math.max(1.2, Math.min(80, pt.heightMm || 2));
+      const colors = pt.filamentColors.length >= 2 ? pt.filamentColors : ['#1e293b', '#f97316'];
+
+      const towerContainer = new THREE.Group();
+      towerContainer.position.set(off.x + pt.posX, 0, off.z - pt.posY);
+
+      // Thin base brim / prime skirt collar (matches Anycubic Slicer Next / OrcaSlicer prime tower footprint)
+      const brimGeo = new THREE.BoxGeometry(w + 2.5, 0.24, d + 2.5);
+      const brimMat = new THREE.MeshStandardMaterial({
+        color: colors[0],
+        roughness: 0.65,
+        metalness: 0.06,
         transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
+        opacity: 0.85,
       });
-      const solid = new THREE.Mesh(boxGeo, boxMat);
+      const brimMesh = new THREE.Mesh(brimGeo, brimMat);
+      brimMesh.position.y = 0.12;
+      towerContainer.add(brimMesh);
+
+      // Multi-color front-to-back stripe bands matching active filament colors on this plate
+      const bandCount = colors.length;
+      const bandD = d / bandCount;
+      colors.forEach((hex, idx) => {
+        const segGeo = new THREE.BoxGeometry(w, h, bandD);
+        const segMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex || '#3b82f6'),
+          roughness: 0.5,
+          metalness: 0.05,
+        });
+        const segMesh = new THREE.Mesh(segGeo, segMat);
+        segMesh.position.set(0, 0.24 + h / 2, -d / 2 + bandD * (idx + 0.5));
+        towerContainer.add(segMesh);
+      });
+
+      // Subtle outline + invisible hit box for smooth bed dragging
+      const outerGeo = new THREE.BoxGeometry(w, h, d);
+      const edgeGeo = new THREE.EdgesGeometry(outerGeo);
       const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(boxGeo),
-        new THREE.LineBasicMaterial({
-          color: isBambu ? 0x22c55e : 0x60a5fa,
-          transparent: true,
-          opacity: 0.85,
-        }),
+        edgeGeo,
+        new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.35 }),
       );
-      const tx = activeOffset.x + buildVolume.x / 2 - w / 2 - 14;
-      const tz = activeOffset.z - buildVolume.y / 2 + d / 2 + 14;
-      solid.position.set(tx, h / 2, tz);
-      edges.position.set(tx, h / 2, tz);
-      ptGroup.add(solid, edges);
+      edges.position.y = 0.24 + h / 2;
+      towerContainer.add(edges);
+
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const hitMesh = new THREE.Mesh(outerGeo, hitMat);
+      hitMesh.position.y = 0.24 + h / 2;
+      hitMesh.userData.primeTowerPlateId = pt.plateId;
+      hitMesh.userData.ptPlateOffX = off.x;
+      hitMesh.userData.ptPlateOffZ = off.z;
+      hitMesh.userData.ptHalfW = w / 2;
+      hitMesh.userData.ptHalfD = d / 2;
+      towerContainer.add(hitMesh);
+      ptHitMeshesRef.current.push(hitMesh);
+
+      ptGroup.add(towerContainer);
     }
     renderOnceRef.current?.();
   }, [
     mode,
+    primeTowersSig,
     primeTower?.enabled,
     primeTower?.widthMm,
-    projectFilaments.length,
-    activeOffset.x,
-    activeOffset.z,
+    projectFilaments,
+    platesSig,
+    activePlateId,
     buildVolume.x,
     buildVolume.y,
-    isBambu,
   ]);
 
-  // 4. External numeric transform from Object Manipulation HUD
-  useEffect(() => {
-    if (!externalTransform) return;
-    const mesh = meshMapRef.current.get(externalTransform.id);
-    if (!mesh) return;
-    const tr = externalTransform.transform;
+  const applyExternalTransformToMesh = (id: string, tr: ObjectTransform) => {
+    const mesh = meshMapRef.current.get(id);
+    if (!mesh) return null;
+    const off = getOwnerPlateOffset(id);
     const degToRad = Math.PI / 180;
-    mesh.position.set(tr.posX, tr.posZ, -tr.posY);
+    mesh.position.set(off.x + tr.posX, tr.posZ, off.z - tr.posY);
+    mesh.userData.plateOffsetX = off.x;
+    mesh.userData.plateOffsetZ = off.z;
     const plateQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
     const stlQ = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(tr.rotX * degToRad, tr.rotY * degToRad, tr.rotZ * degToRad, 'XYZ'),
@@ -1522,9 +1848,55 @@ export default function SlicerViewport3D({
       Math.max(0.05, tr.scaleZ / 100),
     );
     snapMeshToBed(mesh);
+    return mesh;
+  };
+
+  // 4. External numeric transform from Object Manipulation HUD (single object)
+  useEffect(() => {
+    if (!externalTransform) return;
+    const mesh = applyExternalTransformToMesh(externalTransform.id, externalTransform.transform);
+    if (!mesh) return;
     updateSelectionBracket(mesh);
     renderOnceRef.current?.();
   }, [externalTransform]);
+
+  // 4B. External batch transform from Multi-Object HUD
+  useEffect(() => {
+    if (!externalTransforms || externalTransforms.items.length === 0) return;
+    const updatedMeshes: THREE.Mesh[] = [];
+    for (const item of externalTransforms.items) {
+      const mesh = applyExternalTransformToMesh(item.id, item.transform);
+      if (mesh) updatedMeshes.push(mesh);
+    }
+    if (updatedMeshes.length > 0) {
+      updateSelectionBracket(updatedMeshes);
+      const multiPivot = multiPivotRef.current;
+      if (multiPivot && transformRef.current?.object === multiPivot) {
+        const box = new THREE.Box3();
+        for (const m of updatedMeshes) {
+          m.updateMatrixWorld(true);
+          box.union(new THREE.Box3().setFromObject(m));
+        }
+        const center = new THREE.Vector3();
+        if (!box.isEmpty()) box.getCenter(center);
+        multiPivot.position.copy(center);
+        multiPivot.quaternion.identity();
+        multiPivot.scale.set(1, 1, 1);
+        multiPivot.updateMatrixWorld(true);
+        multiPivot.userData.snapshot = {
+          pivotInitPos: center.clone(),
+          items: updatedMeshes.map((m) => ({
+            id: String(m.userData.stlId ?? ''),
+            mesh: m,
+            pos: m.position.clone(),
+            quat: m.quaternion.clone(),
+            scale: m.scale.clone(),
+          })),
+        };
+      }
+      renderOnceRef.current?.();
+    }
+  }, [externalTransforms]);
 
   // 5. Auto-Arrange signal (supports 2D skyline nesting via arrangePositions or fallback row layout)
   useEffect(() => {
@@ -1575,26 +1947,66 @@ export default function SlicerViewport3D({
     renderOnceRef.current?.();
   }, [layFlatSignal, selectedId]);
 
-  // 7. Highlight selection + attach TransformControls
+  // 7. Highlight selection + attach TransformControls (single mesh or multiPivot group)
   useEffect(() => {
     const transform = transformRef.current;
+    const multiPivot = multiPivotRef.current;
     const map = meshMapRef.current;
+    const selectedSet = new Set(effectiveSelectedIds);
 
     for (const [id, mesh] of map.entries()) {
       const mat = mesh.material as THREE.MeshStandardMaterial;
-      mat.emissive.setHex(id === selectedId && mode === 'prepare' ? 0x1677ff : 0x000000);
-      mat.emissiveIntensity = id === selectedId && mode === 'prepare' ? 0.3 : 0;
+      const isSel = selectedSet.has(id) && mode === 'prepare';
+      mat.emissive.setHex(isSel ? 0x1677ff : 0x000000);
+      mat.emissiveIntensity = isSel ? 0.3 : 0;
     }
 
-    if (!transform) return;
-    const target = selectedId ? map.get(selectedId) : null;
+    if (!transform || transform.dragging) {
+      renderOnceRef.current?.();
+      return;
+    }
+    const selectedMeshes = effectiveSelectedIds
+      .map((id) => map.get(id))
+      .filter((m): m is THREE.Mesh => Boolean(m));
     const isTransformTool = gizmoTool === 'translate' || gizmoTool === 'rotate' || gizmoTool === 'scale';
-    if (mode === 'prepare' && target) {
+    if (mode === 'prepare' && selectedMeshes.length === 1) {
+      const target = selectedMeshes[0];
       updateSelectionBracket(target);
       emitTransform(target);
       if (isTransformTool) {
         transform.setMode(gizmoTool);
         transform.attach(target);
+        transform.getHelper().visible = true;
+      } else {
+        transform.detach();
+        transform.getHelper().visible = false;
+      }
+    } else if (mode === 'prepare' && selectedMeshes.length > 1 && multiPivot) {
+      updateSelectionBracket(selectedMeshes);
+      if (isTransformTool) {
+        const box = new THREE.Box3();
+        for (const m of selectedMeshes) {
+          m.updateMatrixWorld(true);
+          box.union(new THREE.Box3().setFromObject(m));
+        }
+        const center = new THREE.Vector3();
+        if (!box.isEmpty()) box.getCenter(center);
+        multiPivot.position.copy(center);
+        multiPivot.quaternion.identity();
+        multiPivot.scale.set(1, 1, 1);
+        multiPivot.updateMatrixWorld(true);
+        multiPivot.userData.snapshot = {
+          pivotInitPos: center.clone(),
+          items: selectedMeshes.map((m) => ({
+            id: String(m.userData.stlId ?? ''),
+            mesh: m,
+            pos: m.position.clone(),
+            quat: m.quaternion.clone(),
+            scale: m.scale.clone(),
+          })),
+        };
+        transform.setMode(gizmoTool);
+        transform.attach(multiPivot);
         transform.getHelper().visible = true;
       } else {
         transform.detach();
@@ -1606,7 +2018,7 @@ export default function SlicerViewport3D({
       transform.getHelper().visible = false;
     }
     renderOnceRef.current?.();
-  }, [selectedId, gizmoTool, mode, stlItems]);
+  }, [selectedIdsSig, selectedId, gizmoTool, mode, stlItems]);
 
   // 7B. Sync translucent Cut Plane (Z / X / Y) + Live Cyan 3D Joint Preview + Local Region Ring
   useEffect(() => {
