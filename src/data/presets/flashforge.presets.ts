@@ -1,3 +1,5 @@
+import flashforgeC5pMachinesRaw from './flashforge-c5p-machines.generated.json';
+import flashforgeC5pProcessesRaw from './flashforge-c5p-processes.generated.json';
 import {
   type BrandPresetPack,
   type BuiltInFilamentPreset,
@@ -6,48 +8,12 @@ import {
   createBrandPresetPack,
 } from './preset.types';
 
-export const FLASHFORGE_MACHINE_PRESETS: BuiltInMachinePreset<'flashforge'>[] = [
-  {
-    name: 'FlashForge Creator 5 Pro 0.4 nozzle',
-    brand: 'flashforge',
-    values: {
-      printer_structure: 'corexy',
-      gcode_flavor: 'klipper',
-      nozzle_diameter: 0.4,
-      nozzle_type: 'hardened_steel',
-      min_layer_height: 0.08,
-      max_layer_height: 0.28,
-      printable_height: 256,
-      machine_max_acceleration_x: 30000,
-      machine_max_acceleration_y: 30000,
-      machine_max_acceleration_z: 1000,
-      machine_max_acceleration_e: 6000,
-      machine_max_acceleration_extruding: 30000,
-      machine_max_acceleration_retracting: 6000,
-      machine_max_acceleration_travel: 30000,
-      machine_max_speed_x: 600,
-      machine_max_speed_y: 600,
-      machine_max_speed_z: 30,
-      machine_max_speed_e: 60,
-      machine_max_jerk_x: 12,
-      machine_max_jerk_y: 12,
-      machine_max_jerk_z: 3,
-      machine_max_jerk_e: 3,
-      retraction_length: 0.8,
-      retraction_speed: 35,
-      deretraction_speed: 35,
-      retraction_minimum_travel: 1.0,
-      wipe: true,
-      wipe_distance: 1.5,
-      z_hop: 0.4,
-      z_hop_types: 'Auto Lift',
-      auxiliary_fan: true,
-      support_air_filtration: true,
-      support_chamber_temp_control: true,
-      single_extruder_multi_material: true,
-    },
-  },
-];
+/**
+ * 100% OEM FlashForge presets extracted directly from `Orca-Flashforge/resources/profiles/Flashforge/`
+ * across all 4 official FlashSwap nozzles (0.25mm, 0.4mm, 0.6mm, 0.8mm) — 4 Machines + 17 Processes.
+ */
+export const FLASHFORGE_MACHINE_PRESETS: BuiltInMachinePreset<'flashforge'>[] =
+  flashforgeC5pMachinesRaw as unknown as BuiltInMachinePreset<'flashforge'>[];
 
 export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] = [
   {
@@ -63,6 +29,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 215,
       hot_plate_temp_initial_layer: 60,
       hot_plate_temp: 60,
+      textured_plate_temp_initial_layer: 60,
+      textured_plate_temp: 60,
       fan_min_speed: 70,
       fan_max_speed: 100,
       overhang_fan_speed: 100,
@@ -85,6 +53,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 245,
       hot_plate_temp_initial_layer: 75,
       hot_plate_temp: 75,
+      textured_plate_temp_initial_layer: 75,
+      textured_plate_temp: 75,
       fan_min_speed: 30,
       fan_max_speed: 60,
       overhang_fan_speed: 90,
@@ -106,6 +76,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 265,
       hot_plate_temp_initial_layer: 100,
       hot_plate_temp: 100,
+      textured_plate_temp_initial_layer: 100,
+      textured_plate_temp: 100,
       chamber_temperature: 55,
       activate_chamber_temp_control: true,
       fan_min_speed: 10,
@@ -130,6 +102,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 230,
       hot_plate_temp_initial_layer: 40,
       hot_plate_temp: 40,
+      textured_plate_temp_initial_layer: 40,
+      textured_plate_temp: 40,
       fan_min_speed: 70,
       fan_max_speed: 100,
       overhang_fan_speed: 100,
@@ -151,6 +125,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 225,
       hot_plate_temp_initial_layer: 60,
       hot_plate_temp: 60,
+      textured_plate_temp_initial_layer: 60,
+      textured_plate_temp: 60,
       fan_min_speed: 80,
       fan_max_speed: 100,
       overhang_fan_speed: 100,
@@ -173,6 +149,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 215,
       hot_plate_temp_initial_layer: 60,
       hot_plate_temp: 60,
+      textured_plate_temp_initial_layer: 60,
+      textured_plate_temp: 60,
       fan_min_speed: 75,
       fan_max_speed: 100,
       overhang_fan_speed: 100,
@@ -194,6 +172,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 255,
       hot_plate_temp_initial_layer: 80,
       hot_plate_temp: 80,
+      textured_plate_temp_initial_layer: 80,
+      textured_plate_temp: 80,
       fan_min_speed: 20,
       fan_max_speed: 45,
       overhang_fan_speed: 75,
@@ -215,6 +195,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 265,
       hot_plate_temp_initial_layer: 100,
       hot_plate_temp: 100,
+      textured_plate_temp_initial_layer: 100,
+      textured_plate_temp: 100,
       chamber_temperature: 55,
       activate_chamber_temp_control: true,
       fan_min_speed: 10,
@@ -238,6 +220,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
       nozzle_temperature: 280,
       hot_plate_temp_initial_layer: 100,
       hot_plate_temp: 100,
+      textured_plate_temp_initial_layer: 100,
+      textured_plate_temp: 100,
       chamber_temperature: 60,
       activate_chamber_temp_control: true,
       fan_min_speed: 0,
@@ -250,84 +234,8 @@ export const FLASHFORGE_FILAMENT_PRESETS: BuiltInFilamentPreset<'flashforge'>[] 
   },
 ];
 
-export const FLASHFORGE_PROCESS_PRESETS: BuiltInProcessPreset<'flashforge'>[] = [
-  {
-    name: '0.20mm Standard @Creator 5 Pro',
-    brand: 'flashforge',
-    nozzle: '0.4',
-    values: {
-      layer_height: 0.2,
-      initial_layer_print_height: 0.2,
-      wall_loops: 2,
-      top_shell_layers: 4,
-      bottom_shell_layers: 3,
-      sparse_infill_density: '15%',
-      sparse_infill_pattern: 'gyroid',
-      outer_wall_speed: 200,
-      inner_wall_speed: 300,
-      sparse_infill_speed: 300,
-      top_surface_speed: 200,
-      initial_layer_speed: 50,
-      travel_speed: 600,
-      default_acceleration: 10000,
-      outer_wall_acceleration: 5000,
-      inner_wall_acceleration: 10000,
-      seam_position: 'aligned',
-      wall_generator: 'arachne',
-      top_surface_pattern: 'monotonicline',
-    },
-  },
-  {
-    name: '0.12mm Fine @Creator 5 Pro',
-    brand: 'flashforge',
-    nozzle: '0.4',
-    values: {
-      layer_height: 0.12,
-      initial_layer_print_height: 0.2,
-      wall_loops: 3,
-      top_shell_layers: 6,
-      bottom_shell_layers: 5,
-      sparse_infill_density: '15%',
-      sparse_infill_pattern: 'gyroid',
-      outer_wall_speed: 140,
-      inner_wall_speed: 240,
-      sparse_infill_speed: 250,
-      top_surface_speed: 140,
-      initial_layer_speed: 45,
-      travel_speed: 600,
-      default_acceleration: 8000,
-      outer_wall_acceleration: 4000,
-      seam_position: 'aligned',
-      wall_generator: 'arachne',
-      top_surface_pattern: 'monotonicline',
-    },
-  },
-  {
-    name: '0.28mm Draft @Creator 5 Pro',
-    brand: 'flashforge',
-    nozzle: '0.4',
-    values: {
-      layer_height: 0.28,
-      initial_layer_print_height: 0.24,
-      wall_loops: 2,
-      top_shell_layers: 3,
-      bottom_shell_layers: 3,
-      sparse_infill_density: '12%',
-      sparse_infill_pattern: 'grid',
-      outer_wall_speed: 220,
-      inner_wall_speed: 300,
-      sparse_infill_speed: 300,
-      top_surface_speed: 200,
-      initial_layer_speed: 60,
-      travel_speed: 600,
-      default_acceleration: 12000,
-      outer_wall_acceleration: 6000,
-      seam_position: 'aligned',
-      wall_generator: 'classic',
-      top_surface_pattern: 'monotonic',
-    },
-  },
-];
+export const FLASHFORGE_PROCESS_PRESETS: BuiltInProcessPreset<'flashforge'>[] =
+  flashforgeC5pProcessesRaw as unknown as BuiltInProcessPreset<'flashforge'>[];
 
 export const FLASHFORGE_PRESET_PACK: BrandPresetPack<'flashforge'> = createBrandPresetPack({
   brand: 'flashforge',
@@ -341,5 +249,11 @@ export const FLASHFORGE_PRESET_PACK: BrandPresetPack<'flashforge'> = createBrand
     PETG: 'FlashForge PETG @Creator 5 Pro',
     ABS: 'FlashForge ABS @Creator 5 Pro',
     TPU: 'FlashForge TPU 95A @Creator 5 Pro',
+  },
+  resolveDefaultMachine(_modelSlug, machines) {
+    return machines.find((m) => m.name.includes('0.4')) ?? machines[0];
+  },
+  resolveDefaultProcess(_modelSlug, processes) {
+    return processes.find((p) => p.nozzle === '0.4' && p.name.includes('0.20mm')) ?? processes[0];
   },
 });

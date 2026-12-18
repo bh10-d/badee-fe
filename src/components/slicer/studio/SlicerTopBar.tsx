@@ -142,7 +142,7 @@ export function SlicerTopBar({
         })}
       </div>
 
-      <div className="hidden items-center gap-1 text-[11px] text-studio-fg xl:flex tabular">
+      <div className="hidden items-center gap-1 text-[11px] text-studio-fg md:flex tabular">
         {plates.map((pl) => (
           <button
             key={pl.id}

@@ -256,10 +256,19 @@ export function autoOrientStlFlattestBase(positions: Float32Array): Float32Array
       const z3 = cand[i + 8] - minZ;
       if (z1 < 0.4 && z2 < 0.4 && z3 < 0.4) {
         const ux = cand[i + 3] - cand[i],
-          uy = cand[i + 4] - cand[i + 1];
+          uy = cand[i + 4] - cand[i + 1],
+          uz = cand[i + 5] - cand[i + 2];
         const vx = cand[i + 6] - cand[i],
-          vy = cand[i + 7] - cand[i + 1];
-        contactArea += Math.abs(ux * vy - uy * vx) * 0.5;
+          vy = cand[i + 7] - cand[i + 1],
+          vz = cand[i + 8] - cand[i + 2];
+        // Cross product Z component: negative means downward-facing outer base triangle
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz);
+        if (len > 1e-6 && nz / len < -0.5) {
+          contactArea += Math.abs(nz) * 0.5;
+        }
       }
     }
     if (contactArea > bestScore) {

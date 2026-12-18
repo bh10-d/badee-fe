@@ -30,6 +30,50 @@ export function getElegooBuildplateTexture(): Promise<THREE.Texture | null> {
   return elegooPlateTexPromise;
 }
 
+let anycubicStlBufferPromise: Promise<ArrayBuffer | null> | null = null;
+export function getAnycubicKobraXBuildplateStl(): Promise<ArrayBuffer | null> {
+  if (!anycubicStlBufferPromise) {
+    anycubicStlBufferPromise = fetch('/models/anycubic-kobra-x-buildplate.stl')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  return anycubicStlBufferPromise;
+}
+
+export function getAnycubicKobraXBuildplateTexture(): Promise<THREE.Texture | null> {
+  return getSvgCanvasTexture('/textures/anycubic-kobra-x-buildplate.svg', 1024, 1070);
+}
+
+let flashforgeStlBufferPromise: Promise<ArrayBuffer | null> | null = null;
+export function getFlashForgeBuildplateStl(): Promise<ArrayBuffer | null> {
+  if (!flashforgeStlBufferPromise) {
+    flashforgeStlBufferPromise = fetch('/models/flashforge-c5p-buildplate.stl')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  return flashforgeStlBufferPromise;
+}
+
+let flashforgePlateTexPromise: Promise<THREE.Texture | null> | null = null;
+export function getFlashForgeBuildplateTexture(): Promise<THREE.Texture | null> {
+  if (!flashforgePlateTexPromise) {
+    const loader = new THREE.TextureLoader();
+    flashforgePlateTexPromise = new Promise<THREE.Texture | null>((resolve) => {
+      loader.load(
+        '/textures/flashforge-c5p-buildplate.png',
+        (t) => {
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.anisotropy = 8;
+          resolve(t);
+        },
+        undefined,
+        () => resolve(null),
+      );
+    });
+  }
+  return flashforgePlateTexPromise;
+}
+
 export type BambuPlateVariant = 'x1' | 'a1m' | 'h2d';
 const bambuStlCache = new Map<BambuPlateVariant, Promise<ArrayBuffer | null>>();
 export function getBambuBuildplateStl(variant: BambuPlateVariant): Promise<ArrayBuffer | null> {
@@ -252,4 +296,131 @@ export function createCanvasPlaneLabel(
   );
   mesh.rotation.x = -Math.PI / 2;
   return mesh;
+}
+
+export type PlateIconKind = 'delete' | 'orient' | 'arrange' | 'lock' | 'settings' | 'move_front';
+
+/**
+ * Renders a crisp high-DPI flat 3D icon tile matching BambuStudio / ElegooSlicer / Anycubic Slicer Next
+ * PartPlate right-edge picking quads (lying flat on the build plate plane).
+ */
+export function createPlateActionIconTexture(
+  kind: PlateIconKind,
+  opts?: { active?: boolean; disabled?: boolean; darkTheme?: boolean },
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const active = Boolean(opts?.active);
+    const disabled = Boolean(opts?.disabled);
+    const dark = Boolean(opts?.darkTheme);
+
+    ctx.clearRect(0, 0, 128, 128);
+    // Rounded square card matching PartPlate icons
+    const pad = 8;
+    const r = 14;
+    ctx.beginPath();
+    ctx.roundRect(pad, pad, 128 - pad * 2, 128 - pad * 2, r);
+    ctx.fillStyle = active
+      ? 'rgba(22, 119, 255, 0.16)'
+      : dark
+        ? 'rgba(30, 34, 42, 0.72)'
+        : 'rgba(241, 245, 249, 0.82)';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = active
+      ? '#1677ff'
+      : disabled
+        ? dark
+          ? 'rgba(148,163,184,0.28)'
+          : 'rgba(100,116,139,0.3)'
+        : dark
+          ? 'rgba(148,163,184,0.72)'
+          : 'rgba(100,116,139,0.72)';
+    ctx.stroke();
+
+    ctx.strokeStyle = active
+      ? '#1677ff'
+      : disabled
+        ? dark
+          ? 'rgba(148,163,184,0.32)'
+          : 'rgba(100,116,139,0.35)'
+        : dark
+          ? '#cbd5e1'
+          : '#475569';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (kind === 'delete') {
+      // X icon
+      ctx.beginPath();
+      ctx.moveTo(40, 40);
+      ctx.lineTo(88, 88);
+      ctx.moveTo(88, 40);
+      ctx.lineTo(40, 88);
+      ctx.stroke();
+    } else if (kind === 'orient') {
+      // Auto-Orient diamond/cube + curved arrow
+      ctx.beginPath();
+      ctx.moveTo(64, 30);
+      ctx.lineTo(94, 54);
+      ctx.lineTo(64, 78);
+      ctx.lineTo(34, 54);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(40, 92);
+      ctx.lineTo(88, 92);
+      ctx.stroke();
+    } else if (kind === 'arrange') {
+      // 4-tile Arrange grid
+      ctx.strokeRect(32, 32, 26, 26);
+      ctx.strokeRect(70, 32, 26, 26);
+      ctx.strokeRect(32, 70, 26, 26);
+      ctx.strokeRect(70, 70, 26, 26);
+    } else if (kind === 'lock') {
+      // Padlock (closed when active/locked, open shackle when unlocked)
+      ctx.strokeRect(36, 58, 56, 40);
+      ctx.beginPath();
+      if (active) {
+        ctx.arc(64, 56, 18, Math.PI, 0);
+      } else {
+        ctx.arc(64, 52, 18, Math.PI, -0.35);
+      }
+      ctx.stroke();
+    } else if (kind === 'settings') {
+      // Horizontal sliders icon
+      ctx.beginPath();
+      ctx.moveTo(30, 46);
+      ctx.lineTo(98, 46);
+      ctx.moveTo(30, 82);
+      ctx.lineTo(98, 82);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(52, 46, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(78, 82, 9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'move_front') {
+      // Up-arrow to top bar
+      ctx.beginPath();
+      ctx.moveTo(34, 34);
+      ctx.lineTo(94, 34);
+      ctx.moveTo(64, 94);
+      ctx.lineTo(64, 46);
+      ctx.moveTo(44, 64);
+      ctx.lineTo(64, 44);
+      ctx.lineTo(84, 64);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }

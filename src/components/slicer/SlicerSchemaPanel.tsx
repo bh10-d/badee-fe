@@ -331,7 +331,14 @@ export const SlicerSchemaPanel: React.FC<SlicerSchemaPanelProps> = React.memo(
                                     ? String(rawVal ?? '').replace(/%$/, '')
                                     : String(rawVal ?? '')
                                 }
-                                onChange={(e) => onChange(key, e.target.value)}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  if (meta.unit === '%' && raw.trim() !== '' && !raw.trim().endsWith('%')) {
+                                    onChange(key, `${raw.trim()}%`);
+                                  } else {
+                                    onChange(key, raw);
+                                  }
+                                }}
                                 className={`h-[22px] w-full rounded-[3px] border border-studio-border-strong bg-studio-panel pl-1.5 text-left font-mono text-[11px] text-studio-fg outline-none focus-visible:border-primary disabled:cursor-not-allowed ${
                                   meta.unit ? 'pr-7' : 'pr-1.5'
                                 }`}

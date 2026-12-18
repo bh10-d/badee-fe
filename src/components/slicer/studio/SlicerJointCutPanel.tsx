@@ -1,4 +1,5 @@
-import { Download, Scissors, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Scissors, X } from 'lucide-react';
+import { useState } from 'react';
 import type { LoadedStl } from '@/components/slicer/studio/slicer-studio.helpers';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/input';
@@ -103,52 +104,65 @@ export function SlicerJointCutPanel({
   onExportAllStls,
 }: SlicerJointCutPanelProps) {
   const { bi } = useI18n();
+  const [collapsed, setCollapsed] = useState(false);
 
   if (!open) return null;
 
   return (
-    <div className="absolute top-12 left-1/2 z-30 w-[470px] max-w-[calc(100%-24px)] -translate-x-1/2 space-y-2.5 rounded-[6px] border border-studio-orange/50 bg-studio-panel/98 p-3 text-[11px] shadow-2xl backdrop-blur-xs">
-      {/* Header + 3-Tab Switcher (NHCut-style) */}
-      <div className="flex items-center justify-between border-b border-studio-border pb-1.5">
-        <div className="flex items-center gap-1.5 font-semibold text-studio-fg">
-          <Scissors className="h-3.5 w-3.5 text-studio-orange" />
-          <span>Badee Joint &amp; Mesh Studio</span>
+    <div className="absolute top-12 right-3 z-30 w-[332px] max-w-[calc(100%-24px)] max-h-[calc(100%-116px)] overflow-y-auto space-y-2 rounded-[6px] border border-studio-orange/50 bg-studio-panel/95 p-2.5 text-[11px] shadow-2xl backdrop-blur-md">
+      {/* Header + Collapse + Close (docked top-right so 3D object stays unobstructed) */}
+      <div className="flex items-center justify-between gap-1 border-b border-studio-border pb-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 font-semibold text-studio-fg">
+          <Scissors className="h-3.5 w-3.5 shrink-0 text-studio-orange" />
+          <span className="truncate">{bi('Cắt & Tạo Khớp 3D', 'Cut & Joint Studio')}</span>
         </div>
-        <div className="flex items-center gap-1">
-          {(
-            [
-              { id: 'cut', label: bi('1. Cắt & Giảm lưới', '1. Cut & Decimate') },
-              { id: 'join', label: bi('2. Tạo Khớp A↔B', '2. Joint A↔B') },
-              {
-                id: 'export',
-                label: `${bi('3. Xuất STL', '3. Export STL')} (${plateStlFiles.length})`,
-              },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => onChangeTab(t.id)}
-              className={cn(
-                'rounded-[3px] px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer',
-                jointStudioTab === t.id
-                  ? 'bg-studio-orange text-white'
-                  : 'bg-studio-panel text-studio-fg-muted hover:text-studio-fg',
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            title={collapsed ? bi('Mở rộng bảng', 'Expand panel') : bi('Thu gọn để xem vật thể', 'Collapse to view model')}
+            className="rounded p-0.5 text-studio-fg-muted hover:bg-studio-elevated hover:text-studio-fg cursor-pointer"
+          >
+            {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
           <button
             type="button"
             onClick={onClose}
             aria-label={bi('Đóng bảng cắt khớp', 'Close Joint & Mesh Studio')}
-            className="ml-1 rounded p-0.5 text-studio-fg-muted hover:bg-studio-elevated hover:text-studio-fg cursor-pointer"
+            className="rounded p-0.5 text-studio-fg-muted hover:bg-studio-elevated hover:text-studio-fg cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
+      {!collapsed && (
+        <>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'cut', label: bi('1. Cắt & Lưới', '1. Cut') },
+                { id: 'join', label: bi('2. Khớp A↔B', '2. Joint') },
+                {
+                  id: 'export',
+                  label: `${bi('3. Xuất', '3. Export')} (${plateStlFiles.length})`,
+                },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onChangeTab(t.id)}
+                className={cn(
+                  'flex-1 rounded-[3px] px-1.5 py-1 text-[10px] font-medium transition-colors cursor-pointer',
+                  jointStudioTab === t.id
+                    ? 'bg-studio-orange text-white'
+                    : 'bg-studio-input text-studio-fg-muted hover:text-studio-fg',
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
 
       {/* TAB 1: 1. CẮT TÁCH + GIẢM LƯỚI MODEL AI */}
       {jointStudioTab === 'cut' &&
@@ -663,6 +677,8 @@ export function SlicerJointCutPanel({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

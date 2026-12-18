@@ -1,9 +1,7 @@
 import {
-  Check,
   ExternalLink,
   FolderDown,
   Pencil,
-  Plus,
   RotateCcw,
   Ruler,
   Save,
@@ -36,6 +34,7 @@ import { SlicerBottomScrubber } from '@/components/slicer/studio/SlicerBottomScr
 import { SlicerHistoryDrawer } from '@/components/slicer/studio/SlicerHistoryDrawer';
 import { SlicerJointCutPanel } from '@/components/slicer/studio/SlicerJointCutPanel';
 import { SlicerObjectsTree } from '@/components/slicer/studio/SlicerObjectsTree';
+import { SlicerPlateQuickDock } from '@/components/slicer/studio/SlicerPlateQuickDock';
 import { SlicerPlatesView } from '@/components/slicer/studio/SlicerPlatesView';
 import { SlicerPreviewHud } from '@/components/slicer/studio/SlicerPreviewHud';
 import { SlicerProjectFilamentsBar } from '@/components/slicer/studio/SlicerProjectFilamentsBar';
@@ -71,6 +70,12 @@ import type {
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/input';
 import { Viewport3DSkeleton } from '@/components/ui/skeleton';
+import {
+  adaptProcessForNozzle,
+  adaptProfileCrossBrand,
+  buildTargetPrinterEnvelope,
+  stripHiddenKeys,
+} from '@/lib/cross-brand-profile';
 import { detectHardwareProfile } from '@/lib/gpu-tier';
 import { useI18n } from '@/lib/i18n';
 import { type GcodeParseResult, parseGcodeText, parseStlBuffer } from '@/lib/plate-parser';
@@ -97,6 +102,7 @@ import {
 } from '@/lib/slicer-config-logic';
 import {
   type CustomPresetStore,
+  extractModifiedDelta,
   loadCustomPresets,
   loadSlicerDraft,
   type ParsedProfileImport,
@@ -221,7 +227,6 @@ export function SlicerStudioView({
   const activeBrandPack = useMemo(() => getBrandPresetPack(activeBrandFilter), [activeBrandFilter]);
   const visibleMachinePresets = activeBrandPack.machinePresets;
   const visibleFilamentPresets = activeBrandPack.filamentPresets;
-  const visibleProcessPresets = activeBrandPack.processPresets;
   const visibleQuickSpools = useMemo(
     () => QUICK_SPOOLS.filter((s) => activeBrandPack.supportedQuickMaterials.includes(s.code)),
     [activeBrandPack],
@@ -521,7 +526,11 @@ export function SlicerStudioView({
         filamentPresetName,
         machinePresetName,
         plateSurface:
-          plateSurface === 'textured_pei' || plateSurface === 'smooth_pei' || plateSurface === 'cool_plate'
+          plateSurface === 'textured_pei' ||
+          plateSurface === 'smooth_pei' ||
+          plateSurface === 'cool_plate' ||
+          plateSurface === 'engineering' ||
+          plateSurface === 'supertack'
             ? plateSurface
             : 'textured_pei',
         processValues,
@@ -556,7 +565,11 @@ export function SlicerStudioView({
         ? 'textured_plate_temp'
         : plateSurface === 'smooth_pei'
           ? 'hot_plate_temp'
-          : 'cool_plate_temp';
+          : plateSurface === 'engineering'
+            ? 'eng_plate_temp'
+            : plateSurface === 'supertack'
+              ? 'supertack_plate_temp'
+              : 'cool_plate_temp';
     const bedRaw = numVal(
       filamentValues[bedKey] ?? filamentValues.textured_plate_temp ?? filamentValues.hot_plate_temp,
       60,
@@ -615,9 +628,9 @@ export function SlicerStudioView({
       autoOrient,
       autoArrange,
       elegooProfiles: {
-        process: sanitizeParamMap(processValues),
-        filament: sanitizeParamMap(filamentValues),
-        machine: sanitizeParamMap(printerValues),
+        process: sanitizeParamMap(stripHiddenKeys(processValues, brandSchemaFilter.process)),
+        filament: sanitizeParamMap(stripHiddenKeys(filamentValues, brandSchemaFilter.filament)),
+        machine: sanitizeParamMap(stripHiddenKeys(printerValues, brandSchemaFilter.printer)),
       },
     };
   }, [
@@ -630,6 +643,7 @@ export function SlicerStudioView({
     maxBed,
     autoOrient,
     autoArrange,
+    brandSchemaFilter,
   ]);
 
   const printerSlots = useMemo(() => {
@@ -717,7 +731,9 @@ export function SlicerStudioView({
   }, []);
   const [gizmoTool, setGizmoTool] = useState<GizmoTool>('orbit');
   const [arrangeSignal, setArrangeSignal] = useState(0);
-  const layFlatSignal = 0;
+  const [layFlatSignal, setLayFlatSignal] = useState(0);
+  const [lockedPlateIds, setLockedPlateIds] = useState<Record<string, boolean>>({});
+  const [plateSettingsOpen, setPlateSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<{ view: CameraPreset; seq: number }>({
     view: 'iso',
     seq: 0,
@@ -860,31 +876,31 @@ export function SlicerStudioView({
       const prevNozzle = Number(printerValues.nozzle_diameter ?? 0.4);
       const nextNozzle = Number(found.values.nozzle_diameter ?? 0.4);
       setPrinterValues({ ...found.values });
-      // Phase 1.1: Sync process preset & line widths when nozzle diameter changes
+      // Sync process preset & preserve tuned user overrides when nozzle diameter changes
       if (Number.isFinite(nextNozzle) && Math.abs(nextNozzle - prevNozzle) > 0.01) {
         const targetNozzleStr = String(nextNozzle);
         const brandKey = 'brand' in found ? found.brand : (selectedPrinter?.brand ?? 'elegoo');
+        const userProcDelta = extractModifiedDelta(processValues, baseProcessValues, SLICER_SCHEMA.options);
+        const maxFlow = Number(filamentValues.filament_max_volumetric_speed ?? activeCapability.maxVolumetricMm3S);
         const matchingProc = SLICER_PRESETS.processPresets.find(
           (p) => p.brand === brandKey && p.nozzle === targetNozzleStr,
         );
         if (matchingProc) {
           setProcessPresetName(matchingProc.name);
-          setProcessValues({ ...matchingProc.values });
+          // Replay non-nozzle user overrides cleanly onto the new nozzle preset
+          const mergedProc = { ...matchingProc.values, ...userProcDelta };
+          const adapted = adaptProcessForNozzle(mergedProc, prevNozzle, nextNozzle, maxFlow);
+          setProcessValues(adapted.values);
         } else {
-          const round2 = (x: number) => Math.round(x * 100) / 100;
-          setProcessValues((prev) => ({
-            ...prev,
-            layer_height: Math.min(Number(prev.layer_height ?? 0.2), round2(nextNozzle * 0.75)),
-            line_width: round2(nextNozzle * 1.05),
-            initial_layer_line_width: round2(nextNozzle * 1.25),
-            outer_wall_line_width: round2(nextNozzle * 1.05),
-            inner_wall_line_width: round2(nextNozzle * 1.125),
-            top_surface_line_width: round2(nextNozzle * 1.05),
-            sparse_infill_line_width: round2(nextNozzle * 1.125),
-            internal_solid_infill_line_width: round2(nextNozzle * 1.05),
-            support_line_width: round2(nextNozzle * 1.05),
-          }));
+          const adapted = adaptProcessForNozzle(processValues, prevNozzle, nextNozzle, maxFlow);
+          setProcessValues(adapted.values);
         }
+        setNotice(
+          bi(
+            `Đã đồng bộ thông số Process sang vòi ${nextNozzle}mm (bảo toàn ${Object.keys(userProcDelta).length} tinh chỉnh của bạn).`,
+            `Adapted Process settings for ${nextNozzle}mm nozzle (preserved ${Object.keys(userProcDelta).length} overrides).`,
+          ),
+        );
       }
       setSliceDirty(true);
     }
@@ -1018,43 +1034,45 @@ export function SlicerStudioView({
     saveAsName?: string;
   }) => {
     const { parsed, applyProcess, applyFilament, applyPrinter, saveAsName } = payload;
+    const activeBrand = (selectedPrinter?.brand ?? 'elegoo') as 'elegoo' | 'anycubic' | 'bambu' | 'flashforge';
+    const activeModel = (selectedPrinter?.model ?? '').toLowerCase();
+    const activeNozzleMm = Number(printerValues.nozzle_diameter ?? 0.4);
 
-    // 1. Resolve baseline if share code specifies a known built-in preset
-    let nextProcess = { ...processValues };
+    // 1. Resolve baseline (exact built-in OR fuzzy material baseline for cross-brand imports like FlashForge PETG -> Bambu/Elegoo/Anycubic)
+    let baseProcMap = { ...processValues };
     let nextProcessName = processPresetName;
-    if (applyProcess) {
-      const baseP = parsed.basePresets?.process
-        ? SLICER_PRESETS.processPresets.find((p) => p.name === parsed.basePresets?.process)
-        : undefined;
+    if (applyProcess && parsed.basePresets?.process) {
+      const baseP = SLICER_PRESETS.processPresets.find((p) => p.name === parsed.basePresets?.process);
       if (baseP) {
-        nextProcess = { ...baseP.values };
+        baseProcMap = { ...baseP.values };
         nextProcessName = baseP.name;
       }
-      nextProcess = { ...nextProcess, ...parsed.process };
-      setProcessValues(nextProcess);
-      if (nextProcessName !== processPresetName) setProcessPresetName(nextProcessName);
     }
 
-    let nextFilament = { ...filamentValues };
+    let baseFilMap = { ...filamentValues };
     let nextFilamentName = filamentPresetName;
     if (applyFilament) {
-      const baseF = parsed.basePresets?.filament
-        ? SLICER_PRESETS.filamentPresets.find((p) => p.name === parsed.basePresets?.filament)
+      const exactF = parsed.basePresets?.filament
+        ? SLICER_PRESETS.filamentPresets.find((f) => f.name === parsed.basePresets?.filament)
         : undefined;
-      if (baseF) {
-        nextFilament = { ...baseF.values };
-        nextFilamentName = baseF.name;
+      if (exactF) {
+        baseFilMap = { ...exactF.values };
+        nextFilamentName = exactF.name;
+      } else if (parsed.inferredMaterial) {
+        const matCode = inferMaterialCode(parsed.inferredMaterial);
+        const matDefaults = resolveDefaultBrandPresets(activeBrand, activeModel, matCode);
+        if (matDefaults.filament) {
+          baseFilMap = { ...matDefaults.filament.values };
+          nextFilamentName = matDefaults.filament.name;
+        }
       }
-      nextFilament = { ...nextFilament, ...parsed.filament };
-      setFilamentValues(nextFilament);
-      if (nextFilamentName !== filamentPresetName) setFilamentPresetName(nextFilamentName);
     }
 
     let nextPrinter = { ...printerValues };
     let nextMachineName = machinePresetName;
     if (applyPrinter) {
       const baseM = parsed.basePresets?.machine
-        ? SLICER_PRESETS.machinePresets.find((p) => p.name === parsed.basePresets?.machine)
+        ? SLICER_PRESETS.machinePresets.find((m) => m.name === parsed.basePresets?.machine)
         : undefined;
       if (baseM) {
         nextPrinter = { ...baseM.values };
@@ -1063,6 +1081,40 @@ export function SlicerStudioView({
       nextPrinter = { ...nextPrinter, ...parsed.printer };
       setPrinterValues(nextPrinter);
       if (nextMachineName !== machinePresetName) setMachinePresetName(nextMachineName);
+    }
+
+    const targetEnv = buildTargetPrinterEnvelope(
+      activeBrand,
+      activeModel,
+      activeNozzleMm,
+      activeCapability,
+      nextPrinter,
+    );
+    const adaptedImport = adaptProfileCrossBrand({
+      sourceBrand: parsed.sourceBrand,
+      fromNozzleMm: activeNozzleMm,
+      materialCode: parsed.inferredMaterial ?? inferMaterialCode(String(baseFilMap.filament_type ?? 'PLA')),
+      processDelta: applyProcess ? parsed.process : {},
+      filamentDelta: applyFilament ? parsed.filament : {},
+      targetBaseMachine: nextPrinter,
+      targetBaseFilament: baseFilMap,
+      targetBaseProcess: baseProcMap,
+      targetEnvelope: targetEnv,
+      targetFilter: brandSchemaFilter,
+    });
+
+    const nextProcess = applyProcess ? adaptedImport.process : processValues;
+    const nextFilament = applyFilament ? adaptedImport.filament : filamentValues;
+    if (applyProcess) {
+      setProcessValues(nextProcess);
+      if (nextProcessName !== processPresetName) setProcessPresetName(nextProcessName);
+    }
+    if (applyFilament) {
+      setFilamentValues(nextFilament);
+      if (nextFilamentName !== filamentPresetName) setFilamentPresetName(nextFilamentName);
+      setProjectFilaments((prev) =>
+        syncPrimarySpoolFromFilamentMap(nextFilament, prev, saveAsName || parsed.suggestedName || nextFilamentName),
+      );
     }
 
     setSliceDirty(true);
@@ -1147,15 +1199,23 @@ export function SlicerStudioView({
       }
     }
 
+    const adaptSummary =
+      adaptedImport.report.adapted.length > 0 || adaptedImport.report.stripped.length > 0
+        ? bi(
+            ` (tự quy đổi ${adaptedImport.report.adapted.length}, lọc ${adaptedImport.report.stripped.length} thông số không hỗ trợ trên máy này)`,
+            ` (adapted ${adaptedImport.report.adapted.length}, stripped ${adaptedImport.report.stripped.length} unsupported params)`,
+          )
+        : '';
     setNotice(
       bi(
-        `Đã nạp "${parsed.suggestedName}" (${parsed.formatLabel}) — đồng bộ xong ${parsed.matchedCount} thông số${saveAsName ? ` & lưu thành Preset "${saveAsName}"` : ''}!`,
-        `Imported "${parsed.suggestedName}" (${parsed.formatLabel}) — synced ${parsed.matchedCount} params${saveAsName ? ` & saved as "${saveAsName}"` : ''}!`,
+        `Đã nạp "${parsed.suggestedName}" (${parsed.formatLabel}) — đồng bộ ${parsed.matchedCount} thông số${adaptSummary}${saveAsName ? ` & lưu Preset "${saveAsName}"` : ''}!`,
+        `Imported "${parsed.suggestedName}" (${parsed.formatLabel}) — synced ${parsed.matchedCount} params${adaptSummary}${saveAsName ? ` & saved "${saveAsName}"` : ''}!`,
       ),
     );
   };
 
-  // Auto-sync Machine, Process & Filament profiles when switching between Elegoo, Anycubic, and Bambu Lab
+  // Auto-sync Machine, Process & Filament profiles across Elegoo, Bambu Lab, Anycubic & FlashForge
+  // while preserving user-tuned overrides safely via adaptProfileCrossBrand
   useEffect(() => {
     if (!selectedPrinter) return;
     const isBambu = selectedPrinter.brand === 'bambu';
@@ -1178,44 +1238,73 @@ export function SlicerStudioView({
     const curMachine = SLICER_PRESETS.machinePresets.find((m) => m.name === machinePresetName);
     const curProc = SLICER_PRESETS.processPresets.find((p) => p.name === processPresetName);
     const curFil = SLICER_PRESETS.filamentPresets.find((f) => f.name === filamentPresetName);
-    const defaults = resolveDefaultBrandPresets(targetBrand, mModel);
+    const activeMatCode = inferMaterialCode(String(filamentValues.filament_type ?? curFil?.filamentType ?? 'PLA'));
+    const defaults = resolveDefaultBrandPresets(targetBrand, mModel, activeMatCode);
     const nextPrinterKey = `${targetBrand}:${mModel}`;
     const printerModelSwitched =
       prevSelectedPrinterKeyRef.current !== null && prevSelectedPrinterKeyRef.current !== nextPrinterKey;
     prevSelectedPrinterKeyRef.current = nextPrinterKey;
 
-    if (
-      defaults.machine &&
-      ((curMachine && curMachine.brand !== targetBrand) ||
-        (printerModelSwitched && machinePresetName !== defaults.machine.name))
-    ) {
-      setMachinePresetName(defaults.machine.name);
-      setPrinterValues({ ...defaults.machine.values });
+    const brandChanged =
+      (curMachine && curMachine.brand !== targetBrand) ||
+      (curProc && curProc.brand !== targetBrand) ||
+      (curFil && curFil.brand !== targetBrand);
+
+    if (!brandChanged && !printerModelSwitched) return;
+
+    const fromNozzleMm = Number(printerValues.nozzle_diameter ?? 0.4);
+    const targetMachine = defaults.machine;
+    const targetNozzleMm = Number(targetMachine?.values.nozzle_diameter ?? 0.4);
+    const procDelta = extractModifiedDelta(processValues, baseProcessValues, SLICER_SCHEMA.options);
+    const filDelta = extractModifiedDelta(filamentValues, baseFilamentValues, SLICER_SCHEMA.options);
+    const targetCap = getPrinterCapabilityProfile(targetBrand, mModel);
+    const targetFilter = getBrandSchemaFilter(targetCap);
+    const targetEnv = buildTargetPrinterEnvelope(
+      targetBrand,
+      mModel,
+      targetNozzleMm,
+      targetCap,
+      targetMachine?.values,
+    );
+
+    const adapted = adaptProfileCrossBrand({
+      sourceBrand: curMachine?.brand ?? curProc?.brand ?? curFil?.brand,
+      fromNozzleMm,
+      materialCode: activeMatCode,
+      processDelta: procDelta,
+      filamentDelta: filDelta,
+      targetBaseMachine: targetMachine?.values ?? printerValues,
+      targetBaseFilament: defaults.filament?.values ?? filamentValues,
+      targetBaseProcess: defaults.process?.values ?? processValues,
+      targetEnvelope: targetEnv,
+      targetFilter,
+    });
+
+    if (targetMachine) {
+      setMachinePresetName(targetMachine.name);
+      setPrinterValues(adapted.machine);
       setActiveStrategyIds([]);
       setPreOptimizeSnapshot(null);
       setSliceDirty(true);
     }
-
-    if (
-      defaults.process &&
-      ((curProc && curProc.brand !== targetBrand) ||
-        (printerModelSwitched && processPresetName !== defaults.process.name))
-    ) {
+    if (defaults.process) {
       setProcessPresetName(defaults.process.name);
-      setProcessValues({ ...defaults.process.values });
+      setProcessValues(adapted.process);
+    }
+    if (defaults.filament) {
+      setFilamentPresetName(defaults.filament.name);
+      setFilamentValues(adapted.filament);
+      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(adapted.filament, prev, defaults.filament?.name));
     }
 
-    const isCustomFil = customPresets.filament.some((f) => f.name === filamentPresetName);
-    if (
-      defaults.filament &&
-      !isCustomFil &&
-      ((curFil && curFil.brand !== targetBrand) ||
-        (printerModelSwitched && filamentPresetName !== defaults.filament.name))
-    ) {
-      const nextFil = { ...defaults.filament.values };
-      setFilamentPresetName(defaults.filament.name);
-      setFilamentValues(nextFil);
-      setProjectFilaments((prev) => syncPrimarySpoolFromFilamentMap(nextFil, prev, defaults.filament?.name));
+    const { preserved, adapted: adaptedItems, stripped } = adapted.report;
+    if (preserved.length + adaptedItems.length + stripped.length > 0) {
+      setNotice(
+        bi(
+          `Đã chuyển sang ${targetBrand.toUpperCase()} (${activeMatCode}): giữ ${preserved.length}, quy đổi ${adaptedItems.length}, lọc ${stripped.length} thông số không tương thích.`,
+          `Switched to ${targetBrand.toUpperCase()} (${activeMatCode}): preserved ${preserved.length}, adapted ${adaptedItems.length}, stripped ${stripped.length} incompatible params.`,
+        ),
+      );
     }
   }, [
     selectedPrinter?.id,
@@ -1364,15 +1453,60 @@ export function SlicerStudioView({
       const k = e.key.toLowerCase();
       if (k === 'escape') {
         if (viewportContextMenu) setViewportContextMenu(null);
-        else if (inlineFilamentCreateOpen) setInlineFilamentCreateOpen(false);
+        else if (cutPanelOpen || primitiveMenuOpen || textPanelOpen || varLayerOpen) {
+          setCutPanelOpen(false);
+          setPrimitiveMenuOpen(false);
+          setTextPanelOpen(false);
+          setVarLayerOpen(false);
+        } else if (inlineFilamentCreateOpen) setInlineFilamentCreateOpen(false);
         else if (gizmoTool !== 'orbit') setGizmoTool('orbit');
         else setSelectedStlIds([]);
       } else if (k === 'm') setGizmoTool('translate');
       else if (k === 'r') setGizmoTool('rotate');
       else if (k === 's') setGizmoTool('scale');
-      else if (k === 'f' && selectedStlId) setGizmoTool((t) => (t === 'lay_face' ? 'orbit' : 'lay_face'));
-      else if (k === 'n' && selectedStlId)
+      else if (k === 'a' && !e.ctrlKey && !e.metaKey && plateStlFiles.length > 0) {
+        e.preventDefault();
+        handle2dAutoArrange();
+      } else if (k === 'c' && !e.ctrlKey && !e.metaKey && selectedStlId) {
+        e.preventDefault();
+        setPrimitiveMenuOpen(false);
+        setTextPanelOpen(false);
+        setVarLayerOpen(false);
+        setGizmoTool('orbit');
+        setCutPanelOpen((v) => !v);
+      } else if (k === 't' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setCutPanelOpen(false);
+        setPrimitiveMenuOpen(false);
+        setVarLayerOpen(false);
+        setGizmoTool('orbit');
+        setTextPanelOpen((v) => !v);
+      } else if (k === 'u' && !e.ctrlKey && !e.metaKey && plateStlFiles.length > 0) {
+        e.preventDefault();
+        setCutPanelOpen(false);
+        setPrimitiveMenuOpen(false);
+        setTextPanelOpen(false);
+        setVarLayerOpen(false);
+        setGizmoTool((t) => (t === 'measure' ? 'orbit' : 'measure'));
+      } else if (k === 'f' && selectedStlId) {
+        setCutPanelOpen(false);
+        setPrimitiveMenuOpen(false);
+        setTextPanelOpen(false);
+        setVarLayerOpen(false);
+        setGizmoTool((t) => (t === 'lay_face' ? 'orbit' : 'lay_face'));
+      } else if (k === 'n' && selectedStlId) {
+        setCutPanelOpen(false);
+        setPrimitiveMenuOpen(false);
+        setTextPanelOpen(false);
+        setVarLayerOpen(false);
+        if (projectFilaments.length < 2) {
+          setProjectFilaments((prev) => [
+            ...prev,
+            { id: 2, material: 'PLA', colorHex: '#f97316', nozzleTemp: 215, bedTemp: 60 },
+          ]);
+        }
         setGizmoTool((t) => (t === 'paint_color' ? 'orbit' : 'paint_color'));
+      }
       else if (
         (e.key === 'Delete' || e.key === 'Backspace') &&
         !e.ctrlKey &&
@@ -1955,18 +2089,81 @@ export function SlicerStudioView({
     setNotice(bi(`Đã xuất file ${a.download}.`, `Exported ${a.download}.`));
   };
 
+  const replaceStlGeometryPreservingMeta = (targetId: string, positions: Float32Array, resetRotation = false) => {
+    const buf = encodePositionsToBinaryStl(positions);
+    const parsed = parseStlBuffer(buf, hwProfile.maxTriangles);
+    const stlBase64 = arrayBufferToBase64(buf);
+    setStlFiles((prev) => prev.map((f) => (f.id === targetId ? { ...f, parsed, stlBase64 } : f)));
+    if (resetRotation) {
+      const cur = objectTransforms[targetId];
+      if (cur) {
+        const nextTr: ObjectTransform = { ...cur, rotX: 0, rotY: 0, rotZ: 0, posZ: 0 };
+        setObjectTransforms((prev) => ({ ...prev, [targetId]: nextTr }));
+        if (targetId === selectedStlId) setSelectedTransform(nextTr);
+        setExternalTransform((prev) => ({ id: targetId, transform: nextTr, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    }
+    setSliceDirty(true);
+  };
+
   const handleAutoOrientSelected = () => {
     if (!selectedStl) return;
+    pushUndoSnapshot();
     const oriented = autoOrientStlFlattestBase(selectedStl.parsed.positions);
-    addPositionsAsStl(selectedStl.filename, oriented, selectedStl.id);
-    setNotice(`Auto-oriented "${selectedStl.filename}" to flattest base contact.`);
+    replaceStlGeometryPreservingMeta(selectedStl.id, oriented, true);
+    setNotice(
+      bi(
+        `Đã tự động xoay mặt đáy phẳng nhất cho "${selectedStl.filename}" (giữ nguyên màu & thiết lập).`,
+        `Auto-oriented "${selectedStl.filename}" to flattest base contact.`,
+      ),
+    );
+  };
+
+  const handleAutoOrientPlate = () => {
+    if (plateStlFiles.length === 0) return;
+    pushUndoSnapshot();
+    const resetItems: Array<{ id: string; transform: ObjectTransform }> = [];
+    setStlFiles((prev) =>
+      prev.map((f) => {
+        if (!activePlate?.stlIds.includes(f.id)) return f;
+        const oriented = autoOrientStlFlattestBase(f.parsed.positions);
+        const buf = encodePositionsToBinaryStl(oriented);
+        const parsed = parseStlBuffer(buf, hwProfile.maxTriangles);
+        const cur = objectTransforms[f.id];
+        if (cur) {
+          resetItems.push({ id: f.id, transform: { ...cur, rotX: 0, rotY: 0, rotZ: 0, posZ: 0 } });
+        }
+        return { ...f, parsed, stlBase64: arrayBufferToBase64(buf) };
+      }),
+    );
+    if (resetItems.length > 0) {
+      setObjectTransforms((prev) => {
+        const next = { ...prev };
+        for (const it of resetItems) next[it.id] = it.transform;
+        return next;
+      });
+      setExternalTransforms((prev) => ({ items: resetItems, seq: (prev?.seq ?? 0) + 1 }));
+    }
+    setSliceDirty(true);
+    setNotice(
+      bi(
+        `Đã Auto-Orient toàn bộ ${plateStlFiles.length} vật thể trên ${activePlate?.name ?? 'Plate 1'}.`,
+        `Auto-oriented all ${plateStlFiles.length} object(s) on ${activePlate?.name ?? 'Plate 1'}.`,
+      ),
+    );
   };
 
   const handleMirrorSelected = (axis: 'x' | 'y' | 'z') => {
     if (!selectedStl) return;
+    pushUndoSnapshot();
     const mirrored = mirrorStlAxis(selectedStl.parsed.positions, axis);
-    addPositionsAsStl(selectedStl.filename, mirrored, selectedStl.id);
-    setNotice(`Mirrored "${selectedStl.filename}" along ${axis.toUpperCase()} axis.`);
+    replaceStlGeometryPreservingMeta(selectedStl.id, mirrored, false);
+    setNotice(
+      bi(
+        `Đã lật gương "${selectedStl.filename}" theo trục ${axis.toUpperCase()}.`,
+        `Mirrored "${selectedStl.filename}" along ${axis.toUpperCase()} axis.`,
+      ),
+    );
   };
 
   const handleUndo = () => {
@@ -1984,6 +2181,13 @@ export function SlicerStudioView({
     setPlates(prevSnap.plates);
     setObjectTransforms(prevSnap.objectTransforms);
     setObjectOverrides(prevSnap.objectOverrides);
+    const restoredItems = Object.entries(prevSnap.objectTransforms).map(([id, transform]) => ({ id, transform }));
+    if (restoredItems.length > 0) {
+      setExternalTransforms((prev) => ({ items: restoredItems, seq: (prev?.seq ?? 0) + 1 }));
+    }
+    if (selectedStlId && prevSnap.objectTransforms[selectedStlId]) {
+      setSelectedTransform(prevSnap.objectTransforms[selectedStlId]);
+    }
     setSliceDirty(true);
     setNotice(bi('Đã hoàn tác thao tác trên bàn in (Undo).', 'Undid last scene change.'));
   };
@@ -2003,6 +2207,13 @@ export function SlicerStudioView({
     setPlates(nextSnap.plates);
     setObjectTransforms(nextSnap.objectTransforms);
     setObjectOverrides(nextSnap.objectOverrides);
+    const restoredItems = Object.entries(nextSnap.objectTransforms).map(([id, transform]) => ({ id, transform }));
+    if (restoredItems.length > 0) {
+      setExternalTransforms((prev) => ({ items: restoredItems, seq: (prev?.seq ?? 0) + 1 }));
+    }
+    if (selectedStlId && nextSnap.objectTransforms[selectedStlId]) {
+      setSelectedTransform(nextSnap.objectTransforms[selectedStlId]);
+    }
     setSliceDirty(true);
     setNotice(bi('Đã làm lại thao tác (Redo).', 'Redid scene change.'));
   };
@@ -2284,9 +2495,17 @@ export function SlicerStudioView({
             {
               action: 'boolean',
               positionsA: posA,
-              offsetA: { x: trA?.posX ?? 0, y: trA?.posY ?? 0, z: trA?.posZ ?? 0 },
+              offsetA: {
+                x: trA?.posX ?? 0,
+                y: trA?.posY ?? 0,
+                z: partA.role === 'negative' || partA.role === 'modifier' ? (trA?.posZ ?? 0) : 0,
+              },
               positionsB: posB,
-              offsetB: { x: trB?.posX ?? 0, y: trB?.posY ?? 0, z: trB?.posZ ?? 0 },
+              offsetB: {
+                x: trB?.posX ?? 0,
+                y: trB?.posY ?? 0,
+                z: partB.role === 'negative' || partB.role === 'modifier' ? (trB?.posZ ?? 0) : 0,
+              },
               op,
             },
             [posA.buffer, posB.buffer],
@@ -2360,7 +2579,12 @@ export function SlicerStudioView({
       const tr = objectTransforms[f.id];
       const sx = (tr?.scaleX ?? 100) / 100;
       const sy = (tr?.scaleY ?? 100) / 100;
-      return { id: f.id, widthMm: f.parsed.sizeMm.x * sx, depthMm: f.parsed.sizeMm.y * sy };
+      const rawW = f.parsed.sizeMm.x * sx;
+      const rawD = f.parsed.sizeMm.y * sy;
+      const rz = ((tr?.rotZ ?? 0) * Math.PI) / 180;
+      const c = Math.abs(Math.cos(rz));
+      const s = Math.abs(Math.sin(rz));
+      return { id: f.id, widthMm: rawW * c + rawD * s, depthMm: rawW * s + rawD * c };
     });
     const packed = compute2dAutoArrange(items, buildVolume.x, buildVolume.y, 8);
     const map: Record<string, { posX: number; posY: number }> = {};
@@ -3257,6 +3481,10 @@ export function SlicerStudioView({
         customSettings,
         overrideTransforms,
       );
+      const capturedThumb = thumbnailCaptureRef.current?.();
+      if (capturedThumb && capturedThumb.length > 64) {
+        effectiveSettings.thumbnailPngBase64 = capturedThumb;
+      }
       const job = await api.createSliceJobMultipart({
         printerId: selectedPrinter.id,
         files: binaryFiles,
@@ -4265,10 +4493,21 @@ export function SlicerStudioView({
     },
     [baseFilamentValues, filamentPresetName],
   );
-  const handlePrinterChange = useCallback((key: string, value: ParamValue) => {
-    setPrinterValues((prev) => ({ ...prev, [key]: value }));
-    setSliceDirty(true);
-  }, []);
+  const handlePrinterChange = useCallback(
+    (key: string, value: ParamValue) => {
+      if (key === 'nozzle_diameter') {
+        const prevNozzle = Number(printerValues.nozzle_diameter ?? 0.4);
+        const nextNozzle = Number(value);
+        if (Number.isFinite(nextNozzle) && nextNozzle >= 0.15 && Math.abs(nextNozzle - prevNozzle) > 0.01) {
+          const maxFlow = Number(filamentValues.filament_max_volumetric_speed ?? activeCapability.maxVolumetricMm3S);
+          setProcessValues((prev) => adaptProcessForNozzle(prev, prevNozzle, nextNozzle, maxFlow).values);
+        }
+      }
+      setPrinterValues((prev) => ({ ...prev, [key]: value }));
+      setSliceDirty(true);
+    },
+    [printerValues.nozzle_diameter, filamentValues.filament_max_volumetric_speed, activeCapability.maxVolumetricMm3S],
+  );
   const handlePrinterResetKey = useCallback(
     (key: string) => {
       setPrinterValues((prev) => {
@@ -4553,8 +4792,10 @@ export function SlicerStudioView({
                       {visibleMachinePresets.map((mp) => (
                         <option key={mp.name} value={mp.name}>
                           {mp.name
-                            .replace('Elegoo Centauri Carbon ', 'CC1 ')
-                            .replace('Anycubic Kobra X ', 'Kobra X ')}
+                            .replace('Elegoo Centauri Carbon ', 'CC ')
+                            .replace('Anycubic Kobra X ', 'Kobra X ')
+                            .replace('FlashForge Creator 5 Pro ', 'C5P ')
+                            .replace('Bambu Lab ', '')}
                         </option>
                       ))}
                     </optgroup>
@@ -4566,7 +4807,9 @@ export function SlicerStudioView({
                     className="h-6 w-44 rounded-[3px] border-studio-border-strong bg-studio-panel pl-1.5 pr-1 text-[11px] text-studio-fg"
                     value={plateSurface}
                     onChange={(e) =>
-                      setPlateSurface(e.target.value as 'textured_pei' | 'smooth_pei' | 'cool_plate')
+                      setPlateSurface(
+                        e.target.value as 'textured_pei' | 'smooth_pei' | 'cool_plate' | 'supertack' | 'engineering',
+                      )
                     }
                   >
                     <option value="textured_pei">Textured PEI Plate</option>
@@ -4577,10 +4820,11 @@ export function SlicerStudioView({
                   </Select>
                 </div>
 
-                {/* Hardware Capability & Cross-Brand Isolation Strip (Clean borderless accent) */}
+                {/* Compact 1-line Hardware Capability Strip (hover for full capability details) */}
                 <div
+                  title={`${activeCapability.tag} · ${activeCapability.hasAuxFan ? 'Aux Fan ✓' : 'No Aux Fan'} · ${activeCapability.hasAirFiltration ? 'Chamber/Filter ✓' : 'Open Frame'} · ${brandSchemaFilter.totalHidden} incompatible params hidden`}
                   className={cn(
-                    'border-l-2 pl-2 py-0.5 text-[10px] space-y-1',
+                    'flex items-center justify-between gap-1 border-l-2 pl-2 py-0.5 text-[9.5px] font-medium tabular',
                     selectedIsBambu
                       ? 'border-l-emerald-500 text-emerald-700 dark:text-emerald-300'
                       : selectedIsAnycubic
@@ -4588,229 +4832,114 @@ export function SlicerStudioView({
                         : 'border-l-primary text-primary',
                   )}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-1 font-medium tabular">
-                    <span>
-                      {activeCapability.kinematics === 'corexy' ? 'CoreXY' : 'i3 Bedslinger'} · ≤
-                      {(activeCapability.maxAccelMmS2 / 1000).toFixed(0)}k mm/s² · ≤
-                      {activeCapability.maxVolumetricMm3S} mm³/s
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-300">
-                      <ShieldCheck className="h-3 w-3" /> {activeCapability.tag}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-studio-fg-muted">
-                    {activeCapability.hasAuxFan && (
-                      <span className="inline-flex items-center gap-0.5 text-studio-fg-secondary">
-                        <Check className="h-2.5 w-2.5 text-emerald-600 dark:text-emerald-400" />{' '}
-                        {bi('Quạt phụ', 'Aux Fan')}
-                      </span>
-                    )}
-                    {activeCapability.hasAirFiltration && (
-                      <span className="inline-flex items-center gap-0.5 text-studio-fg-secondary">
-                        <Check className="h-2.5 w-2.5 text-emerald-600 dark:text-emerald-400" />{' '}
-                        {bi('Buồng kín / Lọc khí', 'Chamber / Filter')}
-                      </span>
-                    )}
-                    {activeCapability.hasFilamentCutter && (
-                      <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300">
-                        <Check className="h-2.5 w-2.5 text-amber-600 dark:text-amber-400" />{' '}
-                        {bi('Dao cắt ACE Pro', 'ACE Cutter')}
-                      </span>
-                    )}
-                    <span>
-                      ·{' '}
-                      {bi(
-                        `Đã ẩn ${brandSchemaFilter.totalHidden} thông số khác hãng`,
-                        `${brandSchemaFilter.totalHidden} incompatible params hidden`,
-                      )}
-                    </span>
-                  </div>
+                  <span className="truncate">
+                    {activeCapability.kinematics === 'corexy' ? 'CoreXY' : 'i3'} · ≤
+                    {(activeCapability.maxAccelMmS2 / 1000).toFixed(0)}k · ≤
+                    {activeCapability.maxVolumetricMm3S} mm³/s
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="h-2.5 w-2.5" /> {activeCapability.tag}
+                  </span>
                 </div>
               </div>
             </div>
 
-            {/* SECTION 2: FILAMENT */}
-            <div className="border-b border-studio-border px-3 py-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-studio-fg">
+            {/* SECTION 2: FILAMENT (Unified compact rack — zero duplicate selectors so Process has maximum height) */}
+            <div className="border-b border-studio-border px-3 py-1.5">
+              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-studio-fg">
                 <span className="flex items-center gap-1.5">
                   {bi('Nhựa in', 'Filament')}
-                  <span
-                    className={cn(
-                      'rounded px-1.5 py-0.5 text-[9px] font-semibold tabular',
-                      totalPrinterSlots > 1
-                        ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'border border-studio-border-strong bg-studio-panel text-studio-fg-muted',
-                    )}
-                    title={
-                      printerRack?.note ??
-                      bi(
-                        `Số khay nhựa phát hiện trên máy in: ${totalPrinterSlots}`,
-                        `Detected filament slots on printer: ${totalPrinterSlots}`,
-                      )
-                    }
-                  >
-                    {totalPrinterSlots > 1
-                      ? `${totalPrinterSlots} ${bi('Khe', 'Slots')}${printerRack?.detectedBoxes ? ` (${printerRack.detectedBoxes} Box)` : ''}`
-                      : bi('1 Khe', '1 Slot')}
-                  </span>
+                  {totalPrinterSlots > 1 && (
+                    <span
+                      className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1 py-0 text-[9px] font-semibold text-emerald-700 dark:text-emerald-300 tabular"
+                      title={printerRack?.note ?? `${totalPrinterSlots} slots`}
+                    >
+                      {totalPrinterSlots} {bi('Khe', 'Slots')}
+                    </span>
+                  )}
                   {modifiedFilamentCount > 0 && (
                     <span className="rounded bg-studio-orange/18 px-1 text-[9px] text-studio-orange">
                       {modifiedFilamentCount}
                     </span>
                   )}
                 </span>
-                <span className="text-[10px] font-normal text-studio-fg-muted tabular">
-                  {settings.nozzleTemp}°/{settings.bedTemp}°C
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {/* Live Printer Filament Bays (1 / 4 / 8 slots reported by firmware) */}
-                <div
-                  className={cn(
-                    'grid gap-1 rounded-[3px] border border-studio-border bg-studio-panel p-1',
-                    printerSlots.length <= 1 ? 'grid-cols-1' : 'grid-cols-4',
-                  )}
-                >
-                  {printerSlots.map((bay, idx) => {
-                    const selectedBay = activeSlotIndex === idx;
-                    const isEmpty = bay.material.toLowerCase() === 'empty';
-                    return (
-                      <button
-                        key={bay.slot}
-                        type="button"
-                        onClick={() => {
-                          setSelectedSlotIndex(idx);
-                          if (!isEmpty && bay.material !== 'External' && bay.material !== 'Single') {
-                            const code = inferMaterialCode(bay.material);
-                            const spool = visibleQuickSpools.find((s) => s.code === code);
-                            if (spool) {
-                              const presetName = resolveQuickSpoolPresetName(activeBrandFilter, spool.code);
-                              if (presetName) selectFilamentPreset(presetName);
-                            }
-                          }
-                        }}
-                        title={`Slot ${bay.label ?? bay.slot}: ${bay.material} (${bay.status})`}
-                        className={cn(
-                          'flex items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors cursor-pointer',
-                          selectedBay
-                            ? 'border-primary bg-primary/18 font-semibold text-studio-fg'
-                            : 'border-transparent bg-studio-panel text-studio-fg-muted hover:border-studio-border-strong hover:text-studio-fg',
-                        )}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full border border-studio-border-strong"
-                          style={{ backgroundColor: bay.colorHex }}
-                        />
-                        <span className="tabular">{bay.label ?? `A${bay.slot}`}</span>
-                        <span className="truncate text-[9px] opacity-80">
-                          {isEmpty ? 'Empty' : bay.material}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="inline-flex h-6 min-w-5 shrink-0 items-center justify-center rounded-[3px] px-1 text-[10px] font-bold text-studio-fg"
-                    style={{
-                      backgroundColor:
-                        printerSlots[activeSlotIndex]?.colorHex &&
-                        /^#[0-9a-fA-F]{6}$/.test(printerSlots[activeSlotIndex].colorHex)
-                          ? printerSlots[activeSlotIndex].colorHex
-                          : '#1677ff',
-                      color: '#fff',
-                      textShadow: '0 1px 2px rgba(0,0,0,0.75)',
-                    }}
-                    title={`Selected print slot: ${printerSlots[activeSlotIndex]?.label ?? activeSlotIndex + 1}`}
-                  >
-                    {printerSlots[activeSlotIndex]?.label ?? activeSlotIndex + 1}
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-normal text-studio-fg-muted tabular">
+                    {settings.nozzleTemp}°/{settings.bedTemp}°C
                   </span>
-                  <Select
-                    className="h-7 min-w-0 flex-1 rounded-[3px] border-studio-border-strong bg-studio-panel pl-2 pr-1.5 text-[11px] text-studio-fg"
-                    value={filamentPresetName}
-                    onChange={(e) => selectFilamentPreset(e.target.value)}
-                    aria-label="Filament preset"
-                  >
-                    {customPresets.filament.length > 0 && (
-                      <optgroup label={bi('Profile tự tạo ([My])', 'My Custom Profiles')}>
-                        {customPresets.filament.map((cp) => (
-                          <option key={cp.id} value={cp.name}>
-                            [My] {cp.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    <optgroup label={bi('Profile hệ thống', 'System Presets')}>
-                      {visibleFilamentPresets.map((fp) => (
-                        <option key={fp.name} value={fp.name}>
-                          {fp.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </Select>
                   {customPresets.filament.some((cp) => cp.name === filamentPresetName) && (
                     <button
                       type="button"
-                      title={bi('Lưu đè thay đổi vào Profile nhựa hiện tại', 'Save changes to active custom filament profile')}
+                      title={bi('Lưu đè Profile nhựa hiện tại', 'Save active custom filament')}
                       onClick={() => handleSaveCustomPreset('filament', filamentPresetName)}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-[3px] border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
                     >
-                      <Save className="h-3.5 w-3.5" />
+                      <Save className="h-3 w-3" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    title={bi('Tạo mới profile nhựa in (Save As)', 'Create a new custom filament profile')}
-                    onClick={() => {
-                      const baseShort = filamentPresetName.split('@')[0]?.trim() || 'Custom Filament';
-                      setInlineFilamentName(`${baseShort} Custom`);
-                      setInlineFilamentCreateOpen((o) => !o);
-                    }}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-primary/40 bg-primary/12 text-primary hover:bg-primary hover:text-white cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title={
-                      selectedIsBambu
-                        ? 'Edit Filament Settings (Bambu Lab profile)'
-                        : selectedIsAnycubic
-                          ? 'Edit Filament Settings (Anycubic Kobra X profile)'
-                          : selectedIsFlashForge
-                            ? 'Edit Filament Settings (FlashForge Creator 5 Pro profile)'
-                            : 'Edit Filament Settings (Elegoo CC profile)'
-                    }
-                    onClick={() => {
-                      setEditingFilamentSlotIdx(null);
-                      setFilamentModalOpen(true);
-                    }}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-studio-border-strong bg-studio-panel text-studio-fg-muted hover:border-primary hover:text-studio-fg cursor-pointer"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
                   {(() => {
                     const activeCustom = customPresets.filament.find((cp) => cp.name === filamentPresetName);
                     if (!activeCustom) return null;
                     return (
                       <button
                         type="button"
-                        title={bi('Xóa Profile nhựa tự tạo này', 'Delete active custom filament profile')}
+                        title={bi('Xóa Profile nhựa tự tạo', 'Delete custom filament')}
                         onClick={() => {
                           handleDeleteCustomPreset('filament', activeCustom.id);
                           const fb = visibleFilamentPresets[0]?.name;
                           if (fb) selectFilamentPreset(fb);
                         }}
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-studio-border-strong bg-studio-panel text-studio-fg-muted hover:border-rose-500/50 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-[3px] border border-studio-border-strong bg-studio-panel text-studio-fg-muted hover:border-rose-500/50 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3 w-3" />
                       </button>
                     );
                   })()}
                 </div>
+              </div>
+              <div className="space-y-1">
+                {/* Live Printer Filament Bays (shown only for multi-slot AMS/ACE/IFS printers) */}
+                {printerSlots.length > 1 && (
+                  <div className="grid grid-cols-4 gap-1 rounded-[3px] border border-studio-border bg-studio-panel p-1">
+                    {printerSlots.map((bay, idx) => {
+                      const selectedBay = activeSlotIndex === idx;
+                      const isEmpty = bay.material.toLowerCase() === 'empty';
+                      return (
+                        <button
+                          key={bay.slot}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSlotIndex(idx);
+                            if (!isEmpty && bay.material !== 'External' && bay.material !== 'Single') {
+                              const code = inferMaterialCode(bay.material);
+                              const spool = visibleQuickSpools.find((s) => s.code === code);
+                              if (spool) {
+                                const presetName = resolveQuickSpoolPresetName(activeBrandFilter, spool.code);
+                                if (presetName) selectFilamentPreset(presetName);
+                              }
+                            }
+                          }}
+                          title={`Slot ${bay.label ?? bay.slot}: ${bay.material} (${bay.status})`}
+                          className={cn(
+                            'flex items-center justify-center gap-1 rounded-[2px] border px-1 py-0.5 text-[9.5px] transition-colors cursor-pointer',
+                            selectedBay
+                              ? 'border-primary bg-primary/18 font-semibold text-studio-fg'
+                              : 'border-transparent bg-studio-panel text-studio-fg-muted hover:border-studio-border-strong hover:text-studio-fg',
+                          )}
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full border border-studio-border-strong"
+                            style={{ backgroundColor: bay.colorHex }}
+                          />
+                          <span className="tabular">{bay.label ?? `A${bay.slot}`}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {inlineFilamentCreateOpen && (
-                  <div className="flex items-center gap-1 rounded-[3px] border border-primary/40 bg-primary/8 p-1.5 text-[10px]">
+                  <div className="flex items-center gap-1 rounded-[3px] border border-primary/40 bg-primary/8 p-1 text-[10px]">
                     <input
                       type="text"
                       value={inlineFilamentName}
@@ -4845,7 +4974,8 @@ export function SlicerStudioView({
                     </button>
                   </div>
                 )}
-                {/* MULTI-COLOR PROJECT FILAMENTS BAR */}
+
+                {/* UNIFIED PROJECT FILAMENTS RACK */}
                 <SlicerProjectFilamentsBar
                   projectFilaments={projectFilaments}
                   defaultNozzleTemp={settings.nozzleTemp}
@@ -4868,10 +4998,7 @@ export function SlicerStudioView({
                   onRemoveFilament={removeProjectFilament}
                 />
 
-                <div className="space-y-1">
-                  <div className="text-[10px] text-studio-fg-muted">
-                    {bi('Chọn nhanh preset vật liệu', 'Quick Material Preset')}
-                  </div>
+                <div>
                   <div
                     className={cn(
                       'grid gap-1',
@@ -5034,11 +5161,18 @@ export function SlicerStudioView({
                           </optgroup>
                         )}
                         <optgroup label={bi('Profile hệ thống', 'System Presets')}>
-                          {visibleProcessPresets.map((pp) => (
-                            <option key={pp.name} value={pp.name}>
-                              {pp.name}
-                            </option>
-                          ))}
+                          {(() => {
+                            const activeNozzle = Number(printerValues.nozzle_diameter ?? 0.4);
+                            const matched = activeBrandPack.processPresets.filter(
+                              (p) => Math.abs(Number(p.nozzle) - activeNozzle) < 0.01,
+                            );
+                            const list = matched.length > 0 ? matched : activeBrandPack.processPresets;
+                            return list.map((pp) => (
+                              <option key={pp.name} value={pp.name}>
+                                {pp.name}
+                              </option>
+                            ));
+                          })()}
                         </optgroup>
                       </Select>
                       <button
@@ -5176,35 +5310,102 @@ export function SlicerStudioView({
               onUndo={handleUndo}
               onRedo={handleRedo}
               onAddPlate={handleAddPlate}
-              onAutoOrient={handleAutoOrientSelected}
+              onAutoOrient={() => (selectedStl ? handleAutoOrientSelected() : handleAutoOrientPlate())}
               onCenterSelected={handleCenterSelected}
               on2dAutoArrange={handle2dAutoArrange}
-              onTogglePrimitiveMenu={() => setPrimitiveMenuOpen((o) => !o)}
+              onTogglePrimitiveMenu={() => {
+                setCutPanelOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool('orbit');
+                setPrimitiveMenuOpen((o) => !o);
+              }}
               onCloneSelected={handleCloneSelected}
               onRemoveSelected={handleRemoveSelected}
               onSplitObjects={handleSplitObjects}
-              onToggleVarLayer={() => setVarLayerOpen((o) => !o)}
-              onSelectGizmoTool={setGizmoTool}
-              onToggleLayFace={() => setGizmoTool((t) => (t === 'lay_face' ? 'orbit' : 'lay_face'))}
+              onSplitParts={handleSplitToParts}
+              onToggleVarLayer={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setGizmoTool('orbit');
+                setVarLayerOpen((o) => !o);
+              }}
+              onSelectGizmoTool={(tool) => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool(tool);
+              }}
+              onToggleLayFace={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool((t) => (t === 'lay_face' ? 'orbit' : 'lay_face'));
+              }}
               onToggleCutPanel={() => {
-                if (!cutPanelOpen && selectedStl) {
-                  setCutPlaneZ(Math.max(1, Math.round((selectedStl.parsed.sizeMm.z / 2) * 10) / 10));
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool('orbit');
+                const target = selectedStl ?? plateStlFiles[0] ?? null;
+                if (!selectedStl && target) {
+                  setSelectedStlId(target.id);
+                }
+                if (!cutPanelOpen && target) {
+                  setCutPlaneZ(Math.max(1, Math.round((target.parsed.sizeMm.z / 2) * 10) / 10));
                 }
                 setCutPanelOpen((o) => !o);
               }}
-              onOpenBooleanModal={() => setBooleanModalOpen(true)}
+              onOpenBooleanModal={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setBooleanModalOpen(true);
+              }}
+              onMirrorAxis={handleMirrorSelected}
               onMirrorX={() => handleMirrorSelected('x')}
               onTogglePaintColor={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
                 if (projectFilaments.length < 2) addProjectFilament();
                 setGizmoTool((t) => (t === 'paint_color' ? 'orbit' : 'paint_color'));
               }}
               onTogglePaintSupport={() => {
-                setGizmoTool((t) => (t === 'paint_support' ? 'orbit' : 'paint_support'));
-                handleProcessChange('enable_support', true);
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool((t) => {
+                  const next = t === 'paint_support' ? 'orbit' : 'paint_support';
+                  if (next === 'paint_support') handleProcessChange('enable_support', true);
+                  return next;
+                });
               }}
-              onTogglePaintSeam={() => setGizmoTool((t) => (t === 'paint_seam' ? 'orbit' : 'paint_seam'))}
-              onToggleTextPanel={() => setTextPanelOpen((o) => !o)}
+              onTogglePaintSeam={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool((t) => (t === 'paint_seam' ? 'orbit' : 'paint_seam'));
+              }}
+              onToggleTextPanel={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setVarLayerOpen(false);
+                setGizmoTool('orbit');
+                setTextPanelOpen((o) => !o);
+              }}
               onToggleMeasure={() => {
+                setCutPanelOpen(false);
+                setPrimitiveMenuOpen(false);
+                setTextPanelOpen(false);
+                setVarLayerOpen(false);
                 setMeasureResult(null);
                 setGizmoTool((t) => (t === 'measure' ? 'orbit' : 'measure'));
               }}
@@ -5238,51 +5439,86 @@ export function SlicerStudioView({
               }}
             />
 
-            {/* FLOATING TOOL POPOVERS (Add Primitive / Cut / Text 3D / Measure / Variable Layer Height) */}
+            {/* PLATE SETTINGS POPOVER (opened when clicking the flat 3D Settings icon on any build plate) */}
+            <SlicerPlateQuickDock
+              open={stageMode === 'prepare' && plateSettingsOpen}
+              plateName={activePlate?.name ?? 'Plate 1'}
+              plateIndex={Math.max(0, plates.findIndex((p) => p.id === activePlateId))}
+              locked={Boolean(activePlate && lockedPlateIds[activePlate.id])}
+              plateSurface={plateSurface}
+              printSequence={
+                String(processValues.print_sequence ?? 'by layer').toLowerCase().includes('object')
+                  ? 'by_object'
+                  : 'by_layer'
+              }
+              onClose={() => setPlateSettingsOpen(false)}
+              onChangePlateSurface={(surf) => {
+                setPlateSurface(surf);
+                setSliceDirty(true);
+              }}
+              onChangePrintSequence={(seq) => {
+                handleProcessChange('print_sequence', seq === 'by_object' ? 'by object' : 'by layer');
+              }}
+              onRenamePlate={(nextName) => {
+                if (!activePlate) return;
+                setPlates((prev) =>
+                  prev.map((p) => (p.id === activePlate.id ? { ...p, name: nextName || p.name } : p)),
+                );
+              }}
+            />
+
+            {/* FLOATING TOOL POPOVERS (Docked Top-Right so 3D object & build plate stay unobstructed) */}
             {stageMode === 'prepare' && primitiveMenuOpen && (
-              <div className="absolute top-12 left-1/2 z-30 flex flex-wrap -translate-x-1/2 items-center gap-1.5 rounded-[4px] border border-studio-border-strong bg-studio-surface p-2 text-[11px] shadow-xl">
-                <span className="text-studio-fg-muted">Solid:</span>
-                {(['cube', 'cylinder', 'disc'] as const).map((shape) => (
+              <div className="absolute top-12 right-3 z-30 w-[300px] max-w-[calc(100%-24px)] space-y-2 rounded-[6px] border border-studio-border-strong bg-studio-surface/95 p-2.5 text-[11px] shadow-xl backdrop-blur-md">
+                <div className="flex items-center justify-between border-b border-studio-border pb-1">
+                  <span className="font-semibold text-studio-fg">{bi('Thêm khối hình / Khoét lỗ', 'Add Primitive / Volume')}</span>
                   <button
-                    key={shape}
                     type="button"
-                    onClick={() => handleAddPrimitive(shape)}
-                    className="rounded bg-studio-elevated px-2 py-1 capitalize text-studio-fg hover:bg-primary hover:text-white cursor-pointer"
+                    onClick={() => setPrimitiveMenuOpen(false)}
+                    className="rounded p-0.5 text-studio-fg-muted hover:bg-studio-elevated hover:text-studio-fg cursor-pointer"
                   >
-                    {shape}
+                    <X className="h-3.5 w-3.5" />
                   </button>
-                ))}
-                <span className="mx-1 h-4 w-px bg-studio-elevated" />
-                <span className="text-rose-700 dark:text-rose-300">Khoét lỗ:</span>
-                {(['cube', 'cylinder', 'sphere'] as const).map((shape) => (
-                  <button
-                    key={`neg-${shape}`}
-                    type="button"
-                    onClick={() => handleAddVolumePrimitive(shape, 'negative')}
-                    className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 capitalize text-rose-700 dark:text-rose-200 hover:bg-rose-500/30 cursor-pointer"
-                  >
-                    −{shape}
-                  </button>
-                ))}
-                <span className="mx-1 h-4 w-px bg-studio-elevated" />
-                <span className="text-amber-700 dark:text-amber-300">Modifier:</span>
-                {(['cube', 'cylinder'] as const).map((shape) => (
-                  <button
-                    key={`mod-${shape}`}
-                    type="button"
-                    onClick={() => handleAddVolumePrimitive(shape, 'modifier')}
-                    className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 capitalize text-amber-700 dark:text-amber-200 hover:bg-amber-500/30 cursor-pointer"
-                  >
-                    +{shape}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setPrimitiveMenuOpen(false)}
-                  className="px-1 text-studio-fg-muted hover:text-studio-fg cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="w-16 text-[10px] font-medium text-studio-fg-muted">Solid:</span>
+                  {(['cube', 'cylinder', 'disc'] as const).map((shape) => (
+                    <button
+                      key={shape}
+                      type="button"
+                      onClick={() => handleAddPrimitive(shape)}
+                      className="rounded bg-studio-elevated px-2 py-1 capitalize text-studio-fg hover:bg-primary hover:text-white cursor-pointer"
+                    >
+                      {shape}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="w-16 text-[10px] font-medium text-rose-700 dark:text-rose-300">Khoét lỗ:</span>
+                  {(['cube', 'cylinder', 'sphere'] as const).map((shape) => (
+                    <button
+                      key={`neg-${shape}`}
+                      type="button"
+                      onClick={() => handleAddVolumePrimitive(shape, 'negative')}
+                      className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 capitalize text-rose-700 dark:text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                    >
+                      −{shape}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="w-16 text-[10px] font-medium text-amber-700 dark:text-amber-300">Modifier:</span>
+                  {(['cube', 'cylinder'] as const).map((shape) => (
+                    <button
+                      key={`mod-${shape}`}
+                      type="button"
+                      onClick={() => handleAddVolumePrimitive(shape, 'modifier')}
+                      className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 capitalize text-amber-700 dark:text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                    >
+                      +{shape}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -5348,21 +5584,21 @@ export function SlicerStudioView({
             />
 
             {stageMode === 'prepare' && textPanelOpen && (
-              <div className="absolute top-12 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[4px] border border-primary/60 bg-studio-surface px-3 py-2 text-[11px] shadow-xl">
-                <Type className="h-3.5 w-3.5 text-primary" />
+              <div className="absolute top-12 right-3 z-30 flex items-center gap-2 rounded-[6px] border border-primary/60 bg-studio-surface/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-md">
+                <Type className="h-3.5 w-3.5 shrink-0 text-primary" />
                 <input
                   type="text"
                   value={text3dInput}
                   onChange={(e) => setText3dInput(e.target.value)}
-                  placeholder="3D Text (e.g. ELEGOO)"
-                  className="h-6 w-36 rounded border border-studio-border-strong bg-studio-panel px-2 text-studio-fg outline-none focus-visible:border-primary"
+                  placeholder="3D Text (e.g. BADEE)"
+                  className="h-6 w-32 rounded border border-studio-border-strong bg-studio-panel px-2 text-studio-fg outline-none focus-visible:border-primary"
                 />
                 <button
                   type="button"
                   onClick={handleAddText3D}
                   className="rounded bg-primary px-2.5 py-1 font-medium text-white hover:brightness-110 cursor-pointer"
                 >
-                  Create 3D Plaque
+                  {bi('Tạo chữ 3D', 'Create 3D Text')}
                 </button>
                 <button
                   type="button"
@@ -5375,30 +5611,40 @@ export function SlicerStudioView({
             )}
 
             {stageMode === 'prepare' && varLayerOpen && (
-              <div className="absolute top-12 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[4px] border border-primary/60 bg-studio-surface px-3 py-2 text-[11px] shadow-xl">
-                <span className="font-medium text-studio-fg">Adaptive Layer Height:</span>
+              <div className="absolute top-12 right-3 z-30 flex flex-wrap items-center gap-2 rounded-[6px] border border-primary/60 bg-studio-surface/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-md">
+                <span className="font-medium text-studio-fg">{bi('Chiều cao lớp thích ứng:', 'Adaptive Layer Height:')}</span>
                 <button
                   type="button"
                   onClick={() => {
+                    if (selectedStlId) {
+                      handleObjectOverrideChange(selectedStlId, 'adaptive_layer_height', true);
+                    }
                     handleProcessChange('adaptive_layer_height', true);
-                    handleProcessChange('layer_height', 0.16);
                     setVarLayerOpen(false);
-                    setNotice('Applied Adaptive Layer Height (0.12–0.20mm quality curve).');
+                    setNotice(
+                      bi(
+                        'Đã bật Adaptive Layer Height (giữ nguyên độ dày lớp cơ sở hiện tại).',
+                        'Enabled Adaptive Layer Height.',
+                      ),
+                    );
                   }}
                   className="rounded bg-primary px-2.5 py-1 font-medium text-white hover:brightness-110 cursor-pointer"
                 >
-                  Adaptive Quality
+                  {bi('Bật Adaptive', 'Enable Adaptive')}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    if (selectedStlId) {
+                      handleObjectOverrideChange(selectedStlId, 'adaptive_layer_height', false);
+                    }
                     handleProcessChange('adaptive_layer_height', false);
                     setVarLayerOpen(false);
-                    setNotice('Reset Variable Layer Height to uniform.');
+                    setNotice(bi('Đã đặt lại lớp in đều (Uniform).', 'Reset Variable Layer Height to uniform.'));
                   }}
                   className="rounded bg-studio-elevated px-2.5 py-1 text-studio-fg hover:bg-studio-elevated cursor-pointer"
                 >
-                  Reset Uniform
+                  {bi('Lớp đều', 'Uniform')}
                 </button>
                 <button
                   type="button"
@@ -5411,17 +5657,16 @@ export function SlicerStudioView({
             )}
 
             {stageMode === 'prepare' && gizmoTool === 'measure' && (
-              <div className="absolute top-12 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-[4px] border border-cyan-500/60 bg-studio-surface px-3 py-1.5 text-[11px] shadow-xl">
-                <Ruler className="h-3.5 w-3.5 text-cyan-700 dark:text-cyan-400" />
+              <div className="absolute top-12 right-3 z-30 flex items-center gap-2.5 rounded-[6px] border border-cyan-500/60 bg-studio-surface/95 px-3 py-1.5 text-[11px] shadow-xl backdrop-blur-md">
+                <Ruler className="h-3.5 w-3.5 shrink-0 text-cyan-700 dark:text-cyan-400" />
                 {measureResult ? (
                   <span className="font-mono text-studio-fg">
-                    Distance:{' '}
                     <strong className="text-cyan-700 dark:text-cyan-300">{measureResult.distMm} mm</strong>{' '}
                     (ΔX {measureResult.dx} · ΔY {measureResult.dy} · ΔZ {measureResult.dz})
                   </span>
                 ) : (
                   <span className="text-studio-fg-secondary">
-                    Click any 2 points on a 3D model to measure exact distance (mm)
+                    {bi('Click 2 điểm trên mẫu 3D để đo (mm)', 'Click 2 points on model to measure (mm)')}
                   </span>
                 )}
                 <button
@@ -5474,6 +5719,30 @@ export function SlicerStudioView({
                   }}
                   onRegisterThumbnailCapture={(fn) => {
                     thumbnailCaptureRef.current = fn;
+                  }}
+                  lockedPlateIds={lockedPlateIds}
+                  onPlateQuickAction={(pid, action) => {
+                    if (action === 'delete') {
+                      if (plates.length > 1) handleRemovePlate(pid);
+                    } else if (action === 'orient') {
+                      handleAutoOrientPlate();
+                    } else if (action === 'arrange') {
+                      handle2dAutoArrange();
+                    } else if (action === 'lock') {
+                      setLockedPlateIds((prev) => ({ ...prev, [pid]: !prev[pid] }));
+                    } else if (action === 'settings') {
+                      setCutPanelOpen(false);
+                      setPrimitiveMenuOpen(false);
+                      setTextPanelOpen(false);
+                      setVarLayerOpen(false);
+                      setPlateSettingsOpen((o) => !o);
+                    } else if (action === 'move_front') {
+                      setPlates((prev) => {
+                        const target = prev.find((p) => p.id === pid);
+                        if (!target) return prev;
+                        return [target, ...prev.filter((p) => p.id !== pid)];
+                      });
+                    }
                   }}
                   gcodeParsed={gcodeParsed}
                   previewLayer={previewLayer}
@@ -5896,7 +6165,11 @@ export function SlicerStudioView({
                     ? 'Textured PEI'
                     : plateSurface === 'smooth_pei'
                       ? 'Smooth PEI'
-                      : 'Cool Plate'}
+                      : plateSurface === 'supertack'
+                        ? 'SuperTack'
+                        : plateSurface === 'engineering'
+                          ? 'Engineering'
+                          : 'Cool Plate'}
                 </div>
               </div>
 
@@ -5955,7 +6228,51 @@ export function SlicerStudioView({
                           <span>{bi('Đặt mặt bất kỳ lên bàn', 'Lay on Face')}</span>
                           <span className="text-[9.5px] text-studio-fg-muted">F</span>
                         </button>
-                        <div className="flex items-center gap-1 px-3 py-1">
+                        {selectedStl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pushUndoSnapshot();
+                              setLayFlatSignal((n) => n + 1);
+                              setViewportContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                          >
+                            <span>{bi('Hạ sát mặt bàn (Drop to Bed)', 'Drop to Bed')}</span>
+                          </button>
+                        )}
+                        {selectedStl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pushUndoSnapshot();
+                              const resetTr: ObjectTransform = {
+                                posX: 0,
+                                posY: 0,
+                                posZ: 0,
+                                rotX: 0,
+                                rotY: 0,
+                                rotZ: 0,
+                                scaleX: 100,
+                                scaleY: 100,
+                                scaleZ: 100,
+                              };
+                              setObjectTransforms((prev) => ({ ...prev, [selectedStl.id]: resetTr }));
+                              setSelectedTransform(resetTr);
+                              setExternalTransform((prev) => ({
+                                id: selectedStl.id,
+                                transform: resetTr,
+                                seq: (prev?.seq ?? 0) + 1,
+                              }));
+                              setSliceDirty(true);
+                              setViewportContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-studio-elevated cursor-pointer"
+                          >
+                            <span>{bi('Đặt lại vị trí & tỷ lệ (Reset)', 'Reset Transform')}</span>
+                          </button>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1 px-3 py-1">
                           <span className="text-[10px] text-studio-fg-muted mr-auto">
                             {bi('Xoay / Lật:', 'Rotate / Mirror:')}
                           </span>
@@ -5974,17 +6291,47 @@ export function SlicerStudioView({
                             +90°
                           </button>
                           {selectedStl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleMirrorSelected('x');
-                                setViewportContextMenu(null);
-                              }}
-                              className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] hover:border-primary cursor-pointer"
-                            >
-                              Flip X
-                            </button>
+                            <>
+                              {(['x', 'y', 'z'] as const).map((ax) => (
+                                <button
+                                  key={ax}
+                                  type="button"
+                                  onClick={() => {
+                                    handleMirrorSelected(ax);
+                                    setViewportContextMenu(null);
+                                  }}
+                                  className="rounded border border-studio-border-strong bg-studio-surface px-1.5 py-0.5 text-[10px] uppercase hover:border-primary cursor-pointer"
+                                >
+                                  {ax}
+                                </button>
+                              ))}
+                            </>
                           )}
+                        </div>
+                        <div className="flex items-center gap-1 px-3 py-1">
+                          <span className="text-[10px] text-studio-fg-muted mr-auto">
+                            {bi('Thêm khối:', 'Add Volume:')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleAddVolumePrimitive('cube', 'negative');
+                              setViewportContextMenu(null);
+                            }}
+                            className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                          >
+                            {bi('Khoét lỗ', 'Negative')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleAddVolumePrimitive('cube', 'modifier');
+                              setViewportContextMenu(null);
+                            }}
+                            className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                          >
+                            Modifier
+                          </button>
                         </div>
                         <div className="my-1 border-t border-studio-border" />
                         <button

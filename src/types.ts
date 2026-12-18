@@ -428,6 +428,7 @@ export interface SlicerSettings {
     machine?: Record<string, string | number | boolean>;
     objectOverrides?: Record<string, Record<string, string | number | boolean>>;
   };
+  thumbnailPngBase64?: string;
 }
 
 export interface SlicerWorkerStatus {

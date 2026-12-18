@@ -161,4 +161,11 @@ export interface SlicerViewportProps {
   arrangePositions?: { seq: number; map: Record<string, { posX: number; posY: number }> } | null;
   onContextMenuRequest?: (info: { clientX: number; clientY: number; stlId: string | null }) => void;
   onRegisterThumbnailCapture?: (fn: (() => string | null) | null) => void;
+  onPlateAnchorUpdate?: (anchor: { x: number; y: number; visible: boolean }) => void;
+  lockedPlateIds?: Record<string, boolean>;
+  onPlateQuickAction?: (
+    plateId: string,
+    action: 'delete' | 'orient' | 'arrange' | 'lock' | 'settings' | 'move_front',
+    screenPos: { x: number; y: number },
+  ) => void;
 }

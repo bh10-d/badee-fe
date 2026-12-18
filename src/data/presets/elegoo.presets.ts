@@ -1,4 +1,5 @@
 import type { ParamMap } from '@/data/slicer-schema.types';
+import elegooCcProcessesRaw from './elegoo-cc-processes.generated.json';
 import elegooPresetsRaw from './elegoo.presets.json';
 import {
   type BrandPresetPack,
@@ -52,12 +53,9 @@ export const ELEGOO_FILAMENT_PRESETS: BuiltInFilamentPreset<'elegoo'>[] = [
   },
 ];
 
-export const ELEGOO_PROCESS_PRESETS: BuiltInProcessPreset<'elegoo'>[] = RAW_ELEGOO.processPresets.map(
-  (p) => ({
-    ...p,
-    brand: 'elegoo' as const,
-  }),
-);
+const OEM_ECC_PROCESSES = elegooCcProcessesRaw as unknown as BuiltInProcessPreset<'elegoo'>[];
+
+export const ELEGOO_PROCESS_PRESETS: BuiltInProcessPreset<'elegoo'>[] = OEM_ECC_PROCESSES;
 
 export const ELEGOO_PRESET_PACK: BrandPresetPack<'elegoo'> = createBrandPresetPack({
   brand: 'elegoo',

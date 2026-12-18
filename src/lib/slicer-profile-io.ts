@@ -14,6 +14,10 @@ export interface SavedCustomPreset {
   scope: ProfileScope;
   name: string;
   basePresetName?: string;
+  brand?: string;
+  model?: string;
+  nozzleDiameterMm?: number;
+  materialCode?: string;
   values: ParamMap;
   updatedAt: number;
 }
@@ -28,7 +32,7 @@ export interface SlicerDraftState {
   processPresetName: string;
   filamentPresetName: string;
   machinePresetName: string;
-  plateSurface?: 'textured_pei' | 'smooth_pei' | 'cool_plate';
+  plateSurface?: 'textured_pei' | 'smooth_pei' | 'cool_plate' | 'engineering' | 'supertack';
   processValues: ParamMap;
   filamentValues: ParamMap;
   printerValues: ParamMap;
@@ -38,6 +42,9 @@ export interface SlicerDraftState {
 export interface ParsedProfileImport {
   formatLabel: string;
   suggestedName: string;
+  inferredScope?: ProfileScope | null;
+  inferredMaterial?: string;
+  sourceBrand?: 'elegoo' | 'bambu' | 'anycubic' | 'flashforge';
   basePresets?: {
     process?: string;
     filament?: string;
@@ -48,6 +55,8 @@ export interface ParsedProfileImport {
   printer: ParamMap;
   matchedCount: number;
   unknownKeysCount: number;
+  unknownKeys?: string[];
+  aliasedKeys?: Array<{ from: string; to: string }>;
 }
 
 export interface ProfileDiffItem {
@@ -62,8 +71,9 @@ const CUSTOM_PRESETS_KEY = 'badee.slicer.customPresets.v1';
 const DRAFT_KEY = 'badee.slicer.draft.v1';
 const SHARE_PREFIX = 'BADEE1:';
 
-/** PrusaSlicer / SuperSlicer -> ElegooSlicer/OrcaSlicer common key aliases */
+/** Cross-brand aliases (PrusaSlicer / BambuStudio / Orca-FlashForge / AnycubicSlicerNext -> Canonical Orca/Elegoo schema) */
 const KEY_ALIASES: Record<string, string> = {
+  // PrusaSlicer / SuperSlicer legacy aliases
   perimeters: 'wall_loops',
   top_solid_layers: 'top_shell_layers',
   bottom_solid_layers: 'bottom_shell_layers',
@@ -89,7 +99,74 @@ const KEY_ALIASES: Record<string, string> = {
   retract_length: 'retraction_length',
   retract_speed: 'retraction_speed',
   extrusion_multiplier: 'filament_flow_ratio',
+  // BambuStudio <-> Orca / Elegoo / FlashForge / Anycubic cross-brand aliases
+  chamber_temperatures: 'chamber_temperature',
+  initial_layer_flow_ratio: 'first_layer_flow_ratio',
+  effect_plate_temp: 'hot_plate_temp',
+  effect_plate_temp_initial_layer: 'hot_plate_temp_initial_layer',
+  textured_cool_plate_temp: 'cool_plate_temp',
+  textured_cool_plate_temp_initial_layer: 'cool_plate_temp_initial_layer',
+  long_retractions_when_ec: 'filament_long_retractions_when_cut',
+  retraction_distances_when_ec: 'filament_retraction_distances_when_cut',
+  filament_adaptive_pressure_advance: 'adaptive_pressure_advance',
 };
+
+function isBoolSchemaType(t?: string): boolean {
+  return t === 'bool' || t === 'coBool' || t === 'coBools';
+}
+
+function isIntSchemaType(t?: string): boolean {
+  return t === 'int' || t === 'coInt' || t === 'coInts';
+}
+
+function isFloatSchemaType(t?: string): boolean {
+  return t === 'float' || t === 'coFloat' || t === 'coFloats';
+}
+
+function isPercentSchemaType(t?: string): boolean {
+  return t === 'percent' || t === 'coPercent' || t === 'coPercents' || t === 'coFloatOrPercent';
+}
+
+function isStringSchemaType(t?: string): boolean {
+  return t === 'string' || t === 'coString' || t === 'coStrings';
+}
+
+function isArraySchemaType(t?: string): boolean {
+  return (
+    t === 'coBools' ||
+    t === 'coInts' ||
+    t === 'coFloats' ||
+    t === 'coStrings' ||
+    t === 'coPercents' ||
+    t === 'coEnums' ||
+    t === 'coPoints'
+  );
+}
+
+export function inferBrandFromText(text?: string | null): 'elegoo' | 'bambu' | 'anycubic' | 'flashforge' | undefined {
+  if (!text) return undefined;
+  const s = text.toLowerCase();
+  if (s.includes('@ff') || s.includes('flashforge') || s.includes('creator 5') || s.includes('c5p') || s.includes('ad5')) {
+    return 'flashforge';
+  }
+  if (s.includes('@bbl') || s.includes('bambu')) return 'bambu';
+  if (s.includes('kobra') || s.includes('anycubic')) return 'anycubic';
+  if (s.includes('elegoo') || s.includes('centauri')) return 'elegoo';
+  return undefined;
+}
+
+export function inferMaterialFromText(text?: string | null): string | undefined {
+  if (!text) return undefined;
+  const s = text.toUpperCase();
+  if (/\bPETG\b|PETG-CF|PETG/.test(s)) return 'PETG';
+  if (/\bTPU\b/.test(s)) return 'TPU';
+  if (/\bASA\b/.test(s)) return 'ASA';
+  if (/\bABS\b/.test(s)) return 'ABS';
+  if (/\bPA-CF\b|\bPA6\b|\bPA12\b|\bNYLON\b|\bPA\b/.test(s)) return 'PA';
+  if (/\bPC\b/.test(s)) return 'PC';
+  if (/\bPLA\b/.test(s)) return 'PLA';
+  return undefined;
+}
 
 export interface SchemaScopeSets {
   processKeys: Set<string>;
@@ -115,21 +192,38 @@ export function buildSchemaScopeSets(schema: SlicerSchemaBundle): SchemaScopeSet
   };
 }
 
-/** Normalizes raw Orca/Elegoo/Bambu/INI values into Badee ParamValue matching schema metadata */
+/** Normalizes raw Orca/Elegoo/Bambu/FlashForge/Anycubic/INI values into Badee ParamValue matching schema metadata */
 export function coerceParamValue(raw: unknown, meta?: SlicerOptionMeta): ParamValue | undefined {
   if (raw === undefined || raw === null) return undefined;
   const unwrapped = Array.isArray(raw) ? raw[0] : raw;
   if (unwrapped === undefined || unwrapped === null) return undefined;
 
-  if (meta?.type === 'bool') {
-    if (typeof unwrapped === 'boolean') return unwrapped;
-    const str = String(unwrapped).trim().toLowerCase();
-    return str === '1' || str === 'true' || str === 'yes';
+  // Preserve Orca/Bambu nullable filament override sentinel ("nil")
+  if (typeof unwrapped === 'string' && unwrapped.trim().toLowerCase() === 'nil') {
+    return 'nil';
   }
 
-  if (meta?.type === 'int' || meta?.type === 'float') {
+  if (isBoolSchemaType(meta?.type)) {
+    if (typeof unwrapped === 'boolean') return unwrapped;
+    if (typeof unwrapped === 'number') return unwrapped !== 0;
+    const str = String(unwrapped).trim().toLowerCase();
+    if (str === '1' || str === 'true' || str === 'yes') return true;
+    if (str === '0' || str === 'false' || str === 'no') return false;
+    return Boolean(str);
+  }
+
+  if (isPercentSchemaType(meta?.type)) {
+    if (typeof unwrapped === 'number') return Number.isFinite(unwrapped) ? unwrapped : undefined;
+    const str = String(unwrapped).trim();
+    if (str.endsWith('%')) return str;
+    const num = Number(str);
+    return Number.isFinite(num) ? num : str;
+  }
+
+  if (isIntSchemaType(meta?.type) || isFloatSchemaType(meta?.type)) {
     if (typeof unwrapped === 'number') return Number.isFinite(unwrapped) ? unwrapped : undefined;
     const cleaned = String(unwrapped).trim().replace(/%$/, '');
+    if (cleaned === '') return '';
     const num = Number(cleaned);
     return Number.isFinite(num) ? num : String(unwrapped);
   }
@@ -140,7 +234,7 @@ export function coerceParamValue(raw: unknown, meta?: SlicerOptionMeta): ParamVa
 
   const s = String(unwrapped).trim();
   if (s === '') return '';
-  if (meta?.type !== 'string' && !s.endsWith('%') && /^-?\d+(\.\d+)?$/.test(s)) {
+  if (!isStringSchemaType(meta?.type) && !s.endsWith('%') && /^-?\d+(\.\d+)?$/.test(s)) {
     // Keep enum string codes intact if option is enum
     if (meta?.enumValues?.includes(s)) return s;
     return Number(s);
@@ -236,12 +330,13 @@ export function buildBadeeBundleJson(params: {
   );
 }
 
-/** Exports a single scope in OrcaSlicer / Bambu Studio / ElegooSlicer compatible JSON format */
+/** Exports a single scope in OrcaSlicer / Bambu Studio / ElegooSlicer / FlashForge / Anycubic compatible JSON format */
 export function buildSlicerNativeJson(
   scope: ProfileScope,
   name: string,
   inherits: string,
   values: ParamMap,
+  options?: Record<string, SlicerOptionMeta>,
 ): string {
   const typeField = scope === 'printer' ? 'machine' : scope;
   const out: Record<string, unknown> = {
@@ -252,9 +347,11 @@ export function buildSlicerNativeJson(
     is_custom_defined: '1',
   };
   for (const [k, v] of Object.entries(values)) {
-    if (typeof v === 'boolean') out[k] = v ? '1' : '0';
-    else if (scope === 'filament' || scope === 'printer') out[k] = [String(v)];
-    else out[k] = String(v);
+    if (v === undefined || v === null) continue;
+    const meta = options?.[k];
+    const strVal = typeof v === 'boolean' ? (v ? '1' : '0') : String(v);
+    const shouldBeArray = meta ? isArraySchemaType(meta.type) : scope === 'filament';
+    out[k] = shouldBeArray ? [strVal] : strVal;
   }
   return JSON.stringify(out, null, 2);
 }
@@ -266,11 +363,14 @@ function assignKeyToScopes(
   schema: SlicerSchemaBundle,
   sets: SchemaScopeSets,
   out: { process: ParamMap; filament: ParamMap; printer: ParamMap },
+  aliasedKeys?: Array<{ from: string; to: string }>,
 ): boolean {
-  const key =
-    sets.processKeys.has(rawKey) || sets.filamentKeys.has(rawKey) || sets.printerKeys.has(rawKey)
-      ? rawKey
-      : (KEY_ALIASES[rawKey] ?? rawKey);
+  const isDirectMatch =
+    sets.processKeys.has(rawKey) || sets.filamentKeys.has(rawKey) || sets.printerKeys.has(rawKey);
+  const key = isDirectMatch ? rawKey : (KEY_ALIASES[rawKey] ?? rawKey);
+  if (!isDirectMatch && key !== rawKey && aliasedKeys) {
+    aliasedKeys.push({ from: rawKey, to: key });
+  }
 
   const meta = schema.options[key];
   const val = coerceParamValue(rawVal, meta);
@@ -408,9 +508,9 @@ export function parseSharedProfileInput(
       };
     }
 
-    // Native ElegooSlicer / OrcaSlicer / Bambu single JSON preset
+    // Native ElegooSlicer / OrcaSlicer / Bambu / FlashForge / Anycubic single JSON preset
     const rawType = String(obj.type ?? '').toLowerCase();
-    const preferred: ProfileScope | null =
+    let preferred: ProfileScope | null =
       rawType === 'process'
         ? 'process'
         : rawType === 'filament'
@@ -418,6 +518,15 @@ export function parseSharedProfileInput(
           : rawType === 'machine' || rawType === 'printer'
             ? 'printer'
             : null;
+    if (!preferred) {
+      if (obj.filament_settings_id !== undefined || obj.filament_vendor !== undefined || obj.filament_type !== undefined) {
+        preferred = 'filament';
+      } else if (obj.print_settings_id !== undefined) {
+        preferred = 'process';
+      } else if (obj.printer_settings_id !== undefined || obj.printer_model !== undefined) {
+        preferred = 'printer';
+      }
+    }
     const META_KEYS = new Set([
       'type',
       'name',
@@ -427,14 +536,29 @@ export function parseSharedProfileInput(
       'is_custom_defined',
       'version',
       'setting_id',
+      'filament_settings_id',
+      'print_settings_id',
+      'printer_settings_id',
+      'printer_model',
+      'printer_variant',
+      'filament_extruder_variant',
+      'default_filament_profile',
+      'default_print_profile',
+      'filament_colour',
+      'filament_ids',
       'compatible_printers',
       'compatible_prints',
       'compatible_printers_condition',
     ]);
+    const unknownKeys: string[] = [];
+    const aliasedKeys: Array<{ from: string; to: string }> = [];
     for (const [k, v] of Object.entries(obj)) {
       if (META_KEYS.has(k)) continue;
-      if (assignKeyToScopes(k, v, preferred, schema, sets, out)) matchedCount++;
-      else unknownKeysCount++;
+      if (assignKeyToScopes(k, v, preferred, schema, sets, out, aliasedKeys)) matchedCount++;
+      else {
+        unknownKeysCount++;
+        unknownKeys.push(k);
+      }
     }
     if (matchedCount === 0) {
       throw new Error(
@@ -444,20 +568,46 @@ export function parseSharedProfileInput(
         ),
       );
     }
+    // Fallback scope inference by dominant matched scope
+    if (!preferred) {
+      const fLen = Object.keys(out.filament).length;
+      const pLen = Object.keys(out.process).length;
+      const mLen = Object.keys(out.printer).length;
+      if (fLen >= pLen && fLen >= mLen && fLen > 0) preferred = 'filament';
+      else if (pLen >= fLen && pLen >= mLen && pLen > 0) preferred = 'process';
+      else if (mLen > 0) preferred = 'printer';
+    }
+    const nameStr = typeof obj.name === 'string' ? obj.name : 'Imported Slicer Profile';
+    const inheritsStr = typeof obj.inherits === 'string' ? obj.inherits : undefined;
+    const settingsIdStr = Array.isArray(obj.filament_settings_id)
+      ? String(obj.filament_settings_id[0] ?? '')
+      : typeof obj.filament_settings_id === 'string'
+        ? obj.filament_settings_id
+        : '';
+    const hintText = [nameStr, inheritsStr ?? '', settingsIdStr, String(obj.printer_model ?? '')].join(' ');
+    const inferredMaterial =
+      (typeof out.filament.filament_type === 'string' && out.filament.filament_type) ||
+      inferMaterialFromText(hintText);
+    const sourceBrand = inferBrandFromText(hintText);
+
     return {
-      formatLabel: `Orca / ElegooSlicer JSON${preferred ? ` (${preferred})` : ''}`,
-      suggestedName: typeof obj.name === 'string' ? obj.name : 'Imported Orca Profile',
-      basePresets:
-        typeof obj.inherits === 'string'
-          ? {
-              process: preferred === 'process' ? obj.inherits : undefined,
-              filament: preferred === 'filament' ? obj.inherits : undefined,
-              machine: preferred === 'printer' ? obj.inherits : undefined,
-            }
-          : undefined,
+      formatLabel: `Orca / Bambu / Elegoo / FF / Anycubic JSON${preferred ? ` (${preferred})` : ''}`,
+      suggestedName: nameStr,
+      inferredScope: preferred,
+      inferredMaterial,
+      sourceBrand,
+      basePresets: inheritsStr
+        ? {
+            process: preferred === 'process' ? inheritsStr : undefined,
+            filament: preferred === 'filament' ? inheritsStr : undefined,
+            machine: preferred === 'printer' ? inheritsStr : undefined,
+          }
+        : undefined,
       ...out,
       matchedCount,
       unknownKeysCount,
+      unknownKeys,
+      aliasedKeys,
     };
   }
 

@@ -36,8 +36,10 @@ describe('slicer-config-logic', () => {
 
     const cc1 = getPrinterCapabilityProfile('elegoo', 'cc1');
     expect(cc1.kinematics).toBe('corexy');
-    expect(cc1.hasChamberControl).toBe(true);
+    expect(cc1.hasChamberControl).toBe(false);
     expect(cc1.hasFilamentCutter).toBe(false);
+    const cc2 = getPrinterCapabilityProfile('elegoo', 'cc2');
+    expect(cc2.hasChamberControl).toBe(true);
   });
 
   it('filters unsupported slicer parameters cleanly per printer capability', () => {

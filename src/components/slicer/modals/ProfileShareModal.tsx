@@ -354,6 +354,24 @@ export const ProfileShareModal: React.FC<ProfileShareModalProps> = ({
                       {bi('thông số', 'params')} ·{' '}
                       <strong className="text-studio-orange">{diffs.length}</strong>{' '}
                       {bi('thay đổi so với hiện tại', 'changes vs current')}
+                      {parseState.parsed.inferredMaterial && (
+                        <>
+                          {' '}
+                          · <strong className="text-emerald-600 dark:text-emerald-400">{parseState.parsed.inferredMaterial}</strong>
+                        </>
+                      )}
+                      {parseState.parsed.unknownKeysCount > 0 && (
+                        <>
+                          {' '}
+                          ·{' '}
+                          <span
+                            className="text-amber-600 dark:text-amber-400"
+                            title={(parseState.parsed.unknownKeys ?? []).join(', ')}
+                          >
+                            {bi(`bỏ qua ${parseState.parsed.unknownKeysCount} khóa lạ`, `skipped ${parseState.parsed.unknownKeysCount} unknown`)}
+                          </span>
+                        </>
+                      )}
                     </span>
                   </div>
 
@@ -585,6 +603,7 @@ export const ProfileShareModal: React.FC<ProfileShareModalProps> = ({
                                     preset.name,
                                     preset.basePresetName || '',
                                     preset.values,
+                                    schema.options,
                                   ),
                                 )
                               }
@@ -734,6 +753,7 @@ export const ProfileShareModal: React.FC<ProfileShareModalProps> = ({
                             `${shareName} (${item.scope})`,
                             item.base,
                             item.vals,
+                            schema.options,
                           ),
                         )
                       }
