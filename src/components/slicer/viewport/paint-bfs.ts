@@ -130,6 +130,280 @@ export function buildTriangleAdjacency(positions: ArrayLike<number>): TriangleAd
   };
 }
 
+export interface MeshSpatialGrid {
+  minX: number;
+  minY: number;
+  minZ: number;
+  invCellX: number;
+  invCellY: number;
+  invCellZ: number;
+  dim: number;
+  cellOffsets: Int32Array;
+  cellTris: Int32Array;
+}
+
+/**
+ * Builds a compact 12x12x12 uniform spatial grid (CSR layout) over all mesh triangles
+ * so 3D brush raycasting tests only ~200-600 triangles along the ray instead of 350,000+.
+ */
+export function buildMeshSpatialGrid(positions: ArrayLike<number>, dim = 12): MeshSpatialGrid {
+  const triCount = Math.floor(positions.length / 9);
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i];
+    const y = positions[i + 1];
+    const z = positions[i + 2];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const eps = 1e-3;
+  minX -= eps;
+  minY -= eps;
+  minZ -= eps;
+  maxX += eps;
+  maxY += eps;
+  maxZ += eps;
+
+  const invCellX = dim / Math.max(1e-4, maxX - minX);
+  const invCellY = dim / Math.max(1e-4, maxY - minY);
+  const invCellZ = dim / Math.max(1e-4, maxZ - minZ);
+  const totalCells = dim * dim * dim;
+  const counts = new Int32Array(totalCells);
+
+  // Pass 1: count triangle-cell overlaps
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    const tMinX = Math.min(positions[o], positions[o + 3], positions[o + 6]);
+    const tMaxX = Math.max(positions[o], positions[o + 3], positions[o + 6]);
+    const tMinY = Math.min(positions[o + 1], positions[o + 4], positions[o + 7]);
+    const tMaxY = Math.max(positions[o + 1], positions[o + 4], positions[o + 7]);
+    const tMinZ = Math.min(positions[o + 2], positions[o + 5], positions[o + 8]);
+    const tMaxZ = Math.max(positions[o + 2], positions[o + 5], positions[o + 8]);
+
+    const x0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinX - minX) * invCellX)));
+    const x1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxX - minX) * invCellX)));
+    const y0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinY - minY) * invCellY)));
+    const y1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxY - minY) * invCellY)));
+    const z0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinZ - minZ) * invCellZ)));
+    const z1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxZ - minZ) * invCellZ)));
+
+    for (let cz = z0; cz <= z1; cz++) {
+      const zOff = cz * dim * dim;
+      for (let cy = y0; cy <= y1; cy++) {
+        const yzOff = zOff + cy * dim;
+        for (let cx = x0; cx <= x1; cx++) {
+          counts[yzOff + cx]++;
+        }
+      }
+    }
+  }
+
+  const cellOffsets = new Int32Array(totalCells + 1);
+  for (let i = 0; i < totalCells; i++) {
+    cellOffsets[i + 1] = cellOffsets[i] + counts[i];
+  }
+  const cellTris = new Int32Array(cellOffsets[totalCells]);
+  const cursors = new Int32Array(cellOffsets.subarray(0, totalCells));
+
+  // Pass 2: fill CSR triangle list
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    const tMinX = Math.min(positions[o], positions[o + 3], positions[o + 6]);
+    const tMaxX = Math.max(positions[o], positions[o + 3], positions[o + 6]);
+    const tMinY = Math.min(positions[o + 1], positions[o + 4], positions[o + 7]);
+    const tMaxY = Math.max(positions[o + 1], positions[o + 4], positions[o + 7]);
+    const tMinZ = Math.min(positions[o + 2], positions[o + 5], positions[o + 8]);
+    const tMaxZ = Math.max(positions[o + 2], positions[o + 5], positions[o + 8]);
+
+    const x0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinX - minX) * invCellX)));
+    const x1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxX - minX) * invCellX)));
+    const y0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinY - minY) * invCellY)));
+    const y1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxY - minY) * invCellY)));
+    const z0 = Math.max(0, Math.min(dim - 1, Math.floor((tMinZ - minZ) * invCellZ)));
+    const z1 = Math.max(0, Math.min(dim - 1, Math.floor((tMaxZ - minZ) * invCellZ)));
+
+    for (let cz = z0; cz <= z1; cz++) {
+      const zOff = cz * dim * dim;
+      for (let cy = y0; cy <= y1; cy++) {
+        const yzOff = zOff + cy * dim;
+        for (let cx = x0; cx <= x1; cx++) {
+          const cid = yzOff + cx;
+          cellTris[cursors[cid]++] = t;
+        }
+      }
+    }
+  }
+
+  return { minX, minY, minZ, invCellX, invCellY, invCellZ, dim, cellOffsets, cellTris };
+}
+
+/**
+ * 3D DDA traversal + Möller–Trumbore ray-triangle intersection in local mesh space.
+ * Returns closest `{ faceIdx, dist, lx, ly, lz }` or `null` in < 0.5ms even on 350k-tri meshes.
+ */
+export function raycastMeshGrid(
+  grid: MeshSpatialGrid,
+  positions: ArrayLike<number>,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+): { faceIdx: number; dist: number; lx: number; ly: number; lz: number } | null {
+  const { minX, minY, minZ, invCellX, invCellY, invCellZ, dim, cellOffsets, cellTris } = grid;
+  const maxX = minX + dim / invCellX;
+  const maxY = minY + dim / invCellY;
+  const maxZ = minZ + dim / invCellZ;
+
+  // Ray-AABB slab test
+  let tMin = 0;
+  let tMax = Infinity;
+  const invDx = Math.abs(dx) > 1e-12 ? 1 / dx : Infinity;
+  const invDy = Math.abs(dy) > 1e-12 ? 1 / dy : Infinity;
+  const invDz = Math.abs(dz) > 1e-12 ? 1 / dz : Infinity;
+
+  if (Number.isFinite(invDx)) {
+    const t1 = (minX - ox) * invDx;
+    const t2 = (maxX - ox) * invDx;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+  } else if (ox < minX || ox > maxX) return null;
+
+  if (Number.isFinite(invDy)) {
+    const t1 = (minY - oy) * invDy;
+    const t2 = (maxY - oy) * invDy;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+  } else if (oy < minY || oy > maxY) return null;
+
+  if (Number.isFinite(invDz)) {
+    const t1 = (minZ - oz) * invDz;
+    const t2 = (maxZ - oz) * invDz;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+  } else if (oz < minZ || oz > maxZ) return null;
+
+  if (tMax < tMin) return null;
+
+  const startT = Math.max(0, tMin);
+  const sx = ox + dx * startT;
+  const sy = oy + dy * startT;
+  const sz = oz + dz * startT;
+
+  let cx = Math.max(0, Math.min(dim - 1, Math.floor((sx - minX) * invCellX)));
+  let cy = Math.max(0, Math.min(dim - 1, Math.floor((sy - minY) * invCellY)));
+  let cz = Math.max(0, Math.min(dim - 1, Math.floor((sz - minZ) * invCellZ)));
+
+  const stepX = dx >= 0 ? 1 : -1;
+  const stepY = dy >= 0 ? 1 : -1;
+  const stepZ = dz >= 0 ? 1 : -1;
+
+  const cellW = 1 / invCellX;
+  const cellH = 1 / invCellY;
+  const cellD = 1 / invCellZ;
+
+  let tMaxX = Number.isFinite(invDx) ? (minX + (cx + (stepX > 0 ? 1 : 0)) * cellW - ox) * invDx : Infinity;
+  let tMaxY = Number.isFinite(invDy) ? (minY + (cy + (stepY > 0 ? 1 : 0)) * cellH - oy) * invDy : Infinity;
+  let tMaxZ = Number.isFinite(invDz) ? (minZ + (cz + (stepZ > 0 ? 1 : 0)) * cellD - oz) * invDz : Infinity;
+
+  const tDeltaX = Number.isFinite(invDx) ? Math.abs(cellW * invDx) : Infinity;
+  const tDeltaY = Number.isFinite(invDy) ? Math.abs(cellH * invDy) : Infinity;
+  const tDeltaZ = Number.isFinite(invDz) ? Math.abs(cellD * invDz) : Infinity;
+
+  let bestDist = Infinity;
+  let bestFace = -1;
+
+  for (let steps = 0; steps < dim * 4; steps++) {
+    const cid = (cz * dim + cy) * dim + cx;
+    const start = cellOffsets[cid];
+    const end = cellOffsets[cid + 1];
+
+    for (let k = start; k < end; k++) {
+      const t = cellTris[k];
+      const o = t * 9;
+      const ax = positions[o];
+      const ay = positions[o + 1];
+      const az = positions[o + 2];
+      const e1x = positions[o + 3] - ax;
+      const e1y = positions[o + 4] - ay;
+      const e1z = positions[o + 5] - az;
+      const e2x = positions[o + 6] - ax;
+      const e2y = positions[o + 7] - ay;
+      const e2z = positions[o + 8] - az;
+
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (det > -1e-7 && det < 1e-7) continue;
+
+      const invDet = 1 / det;
+      const tx = ox - ax;
+      const ty = oy - ay;
+      const tz = oz - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) continue;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < 0 || u + v > 1) continue;
+
+      const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (dist > 1e-5 && dist < bestDist) {
+        bestDist = dist;
+        bestFace = t;
+      }
+    }
+
+    const nextCellT = Math.min(tMaxX, tMaxY, tMaxZ);
+    // Early exit: once we found a hit closer than the next voxel boundary, no farther cell can beat it!
+    if (bestFace >= 0 && bestDist <= nextCellT + 1e-4) break;
+
+    if (tMaxX < tMaxY) {
+      if (tMaxX < tMaxZ) {
+        cx += stepX;
+        tMaxX += tDeltaX;
+        if (cx < 0 || cx >= dim) break;
+      } else {
+        cz += stepZ;
+        tMaxZ += tDeltaZ;
+        if (cz < 0 || cz >= dim) break;
+      }
+    } else if (tMaxY < tMaxZ) {
+      cy += stepY;
+      tMaxY += tDeltaY;
+      if (cy < 0 || cy >= dim) break;
+    } else {
+      cz += stepZ;
+      tMaxZ += tDeltaZ;
+      if (cz < 0 || cz >= dim) break;
+    }
+  }
+
+  if (bestFace < 0) return null;
+  return {
+    faceIdx: bestFace,
+    dist: bestDist,
+    lx: ox + dx * bestDist,
+    ly: oy + dy * bestDist,
+    lz: oz + dz * bestDist,
+  };
+}
+
 /**
  * High-performance triangle selection engine for 3D Brush, Smart-Fill (dihedral angle BFS),
  * Bucket (same-state flood), Height-Range, and Erase painting.

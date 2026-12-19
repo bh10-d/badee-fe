@@ -3,9 +3,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { buildGcodePreviewEntry } from './gcode-preview-builder';
+import { computeFlattenHullPatches } from '../../../lib/convex-hull-faces';
+import { layerHeightToRgb, sampleLayerHeightAtZ } from '../../../lib/variable-layer-height';
 import {
+  buildMeshSpatialGrid,
   buildTriangleAdjacency,
   computePaintTriangleUpdates,
+  type MeshSpatialGrid,
+  raycastMeshGrid,
   type TriangleAdjacencyCache,
 } from './paint-bfs';
 import type {
@@ -98,6 +103,10 @@ export default function SlicerViewport3D({
   cutAxis = 'z',
   jointPreview = null,
   explodeFactor = 0,
+  varLayerViz = null,
+  flattenMode = 'convex_hull',
+  onPlaceBrimEar,
+  onAssemblePick,
   onMeasureResult,
   onPaintPoint,
   onPaintTriangles,
@@ -111,6 +120,8 @@ export default function SlicerViewport3D({
   onPlateAnchorUpdate,
   lockedPlateIds,
   onPlateQuickAction,
+  onPlateIconHover,
+  onCameraOrientationChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -166,12 +177,23 @@ export default function SlicerViewport3D({
   onPaintTrianglesRef.current = onPaintTriangles;
   const onLayOnFaceRef = useRef(onLayOnFace);
   onLayOnFaceRef.current = onLayOnFace;
+  const onPlaceBrimEarRef = useRef(onPlaceBrimEar);
+  onPlaceBrimEarRef.current = onPlaceBrimEar;
+  const onAssemblePickRef = useRef(onAssemblePick);
+  onAssemblePickRef.current = onAssemblePick;
+  const flattenGroupRef = useRef<THREE.Group | null>(null);
+  const hoveredFlattenMeshRef = useRef<THREE.Mesh | null>(null);
   const onContextMenuRequestRef = useRef(onContextMenuRequest);
   onContextMenuRequestRef.current = onContextMenuRequest;
   const onPlateAnchorUpdateRef = useRef(onPlateAnchorUpdate);
   onPlateAnchorUpdateRef.current = onPlateAnchorUpdate;
   const onPlateQuickActionRef = useRef(onPlateQuickAction);
   onPlateQuickActionRef.current = onPlateQuickAction;
+  const onPlateIconHoverRef = useRef(onPlateIconHover);
+  onPlateIconHoverRef.current = onPlateIconHover;
+  const onCameraOrientationChangeRef = useRef(onCameraOrientationChange);
+  onCameraOrientationChangeRef.current = onCameraOrientationChange;
+  const lastHoveredPlateIconKeyRef = useRef<string>('');
   const lockedSig = Object.entries(lockedPlateIds ?? {})
     .filter(([, v]) => v)
     .map(([k]) => k)
@@ -412,10 +434,11 @@ export default function SlicerViewport3D({
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.5, 6000);
     const maxDim = Math.max(buildVolume.x, buildVolume.y, buildVolume.z);
     const gridScale = Math.max(cols, rows);
+    const initOff = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
     camera.position.set(
-      maxDim * 0.35 * gridScale,
+      initOff.x + maxDim * 0.35 * gridScale,
       maxDim * (plates.length > 1 ? 1.45 : 1.15) * gridScale,
-      maxDim * (plates.length > 1 ? 0.85 : 1.05) * gridScale,
+      initOff.z + maxDim * (plates.length > 1 ? 0.85 : 1.05) * gridScale,
     );
     cameraRef.current = camera;
 
@@ -430,8 +453,9 @@ export default function SlicerViewport3D({
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = false;
+    orbit.enableRotate = false; // Handled by BambuStudio/Anycubic Camera::rotate_on_sphere_with_target around active plate center!
     orbit.screenSpacePanning = true; // Pan freely up/down/left/right (inspect head, arms, overhangs)
-    orbit.zoomToCursor = true; // Scroll wheel zooms straight into the point under the mouse cursor
+    orbit.zoomToCursor = true; // Scroll wheel zooms toward cursor while Left-drag STILL orbits around active plate center!
     orbit.enablePan = true;
     orbit.panSpeed = 1.05;
     orbit.zoomSpeed = 1.15;
@@ -443,7 +467,7 @@ export default function SlicerViewport3D({
       MIDDLE: THREE.MOUSE.PAN,
       RIGHT: THREE.MOUSE.PAN,
     };
-    orbit.target.set(0, 0, 0);
+    orbit.target.set(initOff.x, 0, initOff.z);
     orbit.update();
     orbitRef.current = orbit;
 
@@ -478,12 +502,20 @@ export default function SlicerViewport3D({
       }
     };
     const plateAnchorVec = new THREE.Vector3();
+    const camOffsetTmp = new THREE.Vector3();
     const renderOnce = () => {
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
         syncPlateUndersideVisibility();
         renderer.render(scene, camera);
+        if (onCameraOrientationChangeRef.current) {
+          camOffsetTmp.subVectors(camera.position, orbit.target);
+          const horiz = Math.hypot(camOffsetTmp.x, camOffsetTmp.z) || 1e-4;
+          const yawDeg = (Math.atan2(camOffsetTmp.x, camOffsetTmp.z) * 180) / Math.PI;
+          const pitchDeg = (Math.atan2(camOffsetTmp.y, horiz) * 180) / Math.PI;
+          onCameraOrientationChangeRef.current(yawDeg, pitchDeg);
+        }
         if (onPlateAnchorUpdateRef.current && container) {
           const off = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
           const bv = buildVolumeRef.current;
@@ -540,6 +572,11 @@ export default function SlicerViewport3D({
     const primeTowerGroup = new THREE.Group();
     scene.add(primeTowerGroup);
     primeTowerGroupRef.current = primeTowerGroup;
+
+    // GLGizmoFlatten clickable white Convex-Hull flat-face patches overlay
+    const flattenGroup = new THREE.Group();
+    scene.add(flattenGroup);
+    flattenGroupRef.current = flattenGroup;
 
     // Translucent orange horizontal Cut Plane preview mesh (visible when Cut tool is open)
     const cutPlaneGeo = new THREE.PlaneGeometry(buildVolume.x * 0.96, buildVolume.y * 0.96);
@@ -708,6 +745,15 @@ export default function SlicerViewport3D({
     } | null = null;
     let paintingDrag = false;
     let lastHoverTs = 0;
+    // Exact port of BambuStudio/Anycubic `Camera::rotate_on_sphere_with_target`:
+    // Rotates BOTH camera.position & orbit.target around the active plate's center pivot (zero snap to screen center!)
+    let plateOrbitDrag: { lastX: number; lastY: number; pivot: THREE.Vector3 } | null = null;
+    const WORLD_UP = new THREE.Vector3(0, 1, 0);
+    const orbitCamRight = new THREE.Vector3();
+    const orbitCamDir = new THREE.Vector3();
+    const orbitQYaw = new THREE.Quaternion();
+    const orbitQPitch = new THREE.Quaternion();
+    const orbitQTotal = new THREE.Quaternion();
 
     const setPointerFromEvent = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -723,22 +769,79 @@ export default function SlicerViewport3D({
       return cache;
     };
 
+    const getMeshSpatialGrid = (mesh: THREE.Mesh): MeshSpatialGrid => {
+      if (mesh.userData.spatialGrid) return mesh.userData.spatialGrid as MeshSpatialGrid;
+      const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const grid = buildMeshSpatialGrid(posAttr.array as Float32Array, 12);
+      mesh.userData.spatialGrid = grid;
+      return grid;
+    };
+
+    const invMatTmp = new THREE.Matrix4();
+    const localRayTmp = new THREE.Ray();
+    const hitLocalTmp = new THREE.Vector3();
+    const hitWorldTmp = new THREE.Vector3();
+
+    /** Sub-millisecond spatial-grid raycaster for 60fps painting even on 350k+ triangle meshes */
+    const raycastStlForPaint = (): { mesh: THREE.Mesh; faceIdx: number; localPt: THREE.Vector3 } | null => {
+      let bestDistSq = Infinity;
+      let bestRes: { mesh: THREE.Mesh; faceIdx: number; localPt: THREE.Vector3 } | null = null;
+      for (const child of stlGroup.children) {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.visible) continue;
+        const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+        if (!posAttr) continue;
+        mesh.updateMatrixWorld();
+        invMatTmp.copy(mesh.matrixWorld).invert();
+        localRayTmp.copy(raycaster.ray).applyMatrix4(invMatTmp);
+        const grid = getMeshSpatialGrid(mesh);
+        const hit = raycastMeshGrid(
+          grid,
+          posAttr.array as Float32Array,
+          localRayTmp.origin.x,
+          localRayTmp.origin.y,
+          localRayTmp.origin.z,
+          localRayTmp.direction.x,
+          localRayTmp.direction.y,
+          localRayTmp.direction.z,
+        );
+        if (!hit) continue;
+        hitLocalTmp.set(hit.lx, hit.ly, hit.lz);
+        hitWorldTmp.copy(hitLocalTmp).applyMatrix4(mesh.matrixWorld);
+        const distSq = hitWorldTmp.distanceToSquared(raycaster.ray.origin);
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestRes = { mesh, faceIdx: hit.faceIdx, localPt: hitLocalTmp.clone() };
+        }
+      }
+      return bestRes;
+    };
+
     let pendingPaintStroke: {
       stlId: string;
-      kind: 'color' | 'support' | 'seam';
+      kind: 'color' | 'support' | 'seam' | 'fuzzy';
       updates: Record<number, number>;
     } | null = null;
     let lastPaintMoveTs = 0;
     const paintTmpColor = new THREE.Color();
 
-    const applyPaintHit = (hit: THREE.Intersection, eraseOverride: boolean) => {
-      const mesh = hit.object as THREE.Mesh;
+    const applyPaintHitDirect = (
+      mesh: THREE.Mesh,
+      faceIdx: number,
+      localPt: THREE.Vector3,
+      eraseOverride: boolean,
+    ) => {
       const stlId = String(mesh.userData.stlId ?? '');
-      const faceIdx = hit.faceIndex;
-      if (!stlId || faceIdx === undefined || faceIdx === null) return;
+      if (!stlId || faceIdx < 0) return;
       const curTool = gizmoToolRef.current;
-      const kind: 'color' | 'support' | 'seam' =
-        curTool === 'paint_color' ? 'color' : curTool === 'paint_support' ? 'support' : 'seam';
+      const kind: 'color' | 'support' | 'seam' | 'fuzzy' =
+        curTool === 'paint_color'
+          ? 'color'
+          : curTool === 'paint_support'
+            ? 'support'
+            : curTool === 'paint_fuzzy'
+              ? 'fuzzy'
+              : 'seam';
       const cfg = paintConfigRef.current;
       const isErase = eraseOverride || cfg.mode === 'erase';
       const targetVal = isErase
@@ -747,12 +850,19 @@ export default function SlicerViewport3D({
           ? Math.max(1, Math.min(16, cfg.activeFilamentId))
           : kind === 'support'
             ? cfg.supportState
-            : cfg.seamState;
+            : kind === 'fuzzy'
+              ? (cfg.fuzzyState ?? 1)
+              : cfg.seamState;
 
-      const localPt = mesh.worldToLocal(hit.point.clone());
       const item = stlItemsRef.current.find((it) => it.id === stlId);
       const baseMap =
-        kind === 'color' ? item?.paintColor : kind === 'support' ? item?.paintSupport : item?.paintSeam;
+        kind === 'color'
+          ? item?.paintColor
+          : kind === 'support'
+            ? item?.paintSupport
+            : kind === 'fuzzy'
+              ? item?.paintFuzzy
+              : item?.paintSeam;
       const pendingMap =
         pendingPaintStroke && pendingPaintStroke.stlId === stlId && pendingPaintStroke.kind === kind
           ? pendingPaintStroke.updates
@@ -786,6 +896,8 @@ export default function SlicerViewport3D({
             paintHex = pf?.colorHex || baseHex;
           } else if (kind === 'support') {
             paintHex = targetVal === 2 ? '#ef4444' : '#22c55e';
+          } else if (kind === 'fuzzy') {
+            paintHex = targetVal === 2 ? '#f59e0b' : '#a855f7';
           } else {
             paintHex = targetVal === 2 ? '#f43f5e' : '#eab308';
           }
@@ -819,7 +931,8 @@ export default function SlicerViewport3D({
       }
     };
 
-    const isPaintTool = (t: GizmoTool) => t === 'paint_color' || t === 'paint_support' || t === 'paint_seam';
+    const isPaintTool = (t: GizmoTool) =>
+      t === 'paint_color' || t === 'paint_support' || t === 'paint_seam' || t === 'paint_fuzzy';
 
     const onPointerDown = (e: PointerEvent) => {
       downX = e.clientX;
@@ -828,11 +941,11 @@ export default function SlicerViewport3D({
       if (e.button === 0 && !e.altKey && stlGroup.visible && isPaintTool(gizmoToolRef.current)) {
         setPointerFromEvent(e);
         raycaster.setFromCamera(pointer, camera);
-        const hits = raycaster.intersectObjects(stlGroup.children, false);
-        if (hits.length > 0) {
+        const hit = raycastStlForPaint();
+        if (hit) {
           paintingDrag = true;
           orbit.enabled = false;
-          applyPaintHit(hits[0], e.shiftKey);
+          applyPaintHitDirect(hit.mesh, hit.faceIdx, hit.localPt, e.shiftKey);
           return;
         }
       }
@@ -898,12 +1011,53 @@ export default function SlicerViewport3D({
             };
             orbit.enabled = false;
             renderOnce();
+            return;
           }
         }
+      }
+      // Left-drag on empty space (or Alt+Left-drag in paint mode): orbit around the ACTIVE PLATE's center pivot!
+      if (e.button === 0 && !e.shiftKey && !transform.dragging) {
+        const off = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
+        plateOrbitDrag = {
+          lastX: e.clientX,
+          lastY: e.clientY,
+          pivot: new THREE.Vector3(off.x, 0, off.z),
+        };
       }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (plateOrbitDrag) {
+        const dx = e.clientX - plateOrbitDrag.lastX;
+        const dy = e.clientY - plateOrbitDrag.lastY;
+        plateOrbitDrag.lastX = e.clientX;
+        plateOrbitDrag.lastY = e.clientY;
+        if (dx !== 0 || dy !== 0) {
+          const deltaAzimuth = -dx * 0.0065;
+          let deltaElevation = -dy * 0.0065;
+
+          // Clamp elevation to (-88°, +88°) to prevent camera pole flip (same as Camera.cpp m_zenit clamp)
+          orbitCamDir.subVectors(camera.position, orbit.target).normalize();
+          const curPitch = Math.asin(Math.max(-1, Math.min(1, orbitCamDir.y)));
+          const maxPitch = (88 * Math.PI) / 180;
+          const nextPitch = curPitch - deltaElevation;
+          if (nextPitch > maxPitch) deltaElevation = curPitch - maxPitch;
+          else if (nextPitch < -maxPitch) deltaElevation = curPitch + maxPitch;
+
+          orbitCamRight.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+          orbitQYaw.setFromAxisAngle(WORLD_UP, deltaAzimuth);
+          orbitQPitch.setFromAxisAngle(orbitCamRight, deltaElevation);
+          orbitQTotal.multiplyQuaternions(orbitQYaw, orbitQPitch);
+
+          // Rotate BOTH camera.position & orbit.target around active plate center (keeps plate screen position invariant!)
+          camera.position.sub(plateOrbitDrag.pivot).applyQuaternion(orbitQTotal).add(plateOrbitDrag.pivot);
+          orbit.target.sub(plateOrbitDrag.pivot).applyQuaternion(orbitQTotal).add(plateOrbitDrag.pivot);
+          camera.lookAt(orbit.target);
+          orbit.update();
+          renderOnce();
+        }
+        return;
+      }
       if (paintingDrag && isPaintTool(gizmoToolRef.current)) {
         const cfg = paintConfigRef.current;
         if (cfg.mode === 'brush' || cfg.mode === 'erase' || e.shiftKey) {
@@ -912,8 +1066,8 @@ export default function SlicerViewport3D({
           lastPaintMoveTs = now;
           setPointerFromEvent(e);
           raycaster.setFromCamera(pointer, camera);
-          const hits = raycaster.intersectObjects(stlGroup.children, false);
-          if (hits.length > 0) applyPaintHit(hits[0], e.shiftKey);
+          const hit = raycastStlForPaint();
+          if (hit) applyPaintHitDirect(hit.mesh, hit.faceIdx, hit.localPt, e.shiftKey);
         }
         return;
       }
@@ -933,15 +1087,64 @@ export default function SlicerViewport3D({
         return;
       }
       if (draggingItems.length === 0) {
-        if (modeRef.current === 'prepare' && plateActionMeshesRef.current.length > 0) {
+        if (transform.dragging) return;
+        if (modeRef.current === 'prepare') {
           const now = performance.now();
           if (now - lastHoverTs < 32) return;
           lastHoverTs = now;
           setPointerFromEvent(e);
           raycaster.setFromCamera(pointer, camera);
-          const hoverHits = raycaster.intersectObjects(plateActionMeshesRef.current, false);
-          const overActiveIcon = hoverHits.length > 0 && !hoverHits[0].object.userData.disabled;
-          renderer.domElement.style.cursor = overActiveIcon ? 'pointer' : '';
+
+          // Highlight hovered GLGizmoFlatten white patch in sky blue (1:1 with OEM slicers)
+          const fGroup = flattenGroupRef.current;
+          if (gizmoToolRef.current === 'lay_face' && fGroup && fGroup.children.length > 0) {
+            const fHits = raycaster.intersectObjects(fGroup.children, false);
+            const hitMesh = fHits.length > 0 ? (fHits[0].object as THREE.Mesh) : null;
+            if (hoveredFlattenMeshRef.current && hoveredFlattenMeshRef.current !== hitMesh) {
+              (hoveredFlattenMeshRef.current.material as THREE.MeshBasicMaterial).color.setHex(0xe8edf2);
+              hoveredFlattenMeshRef.current = null;
+              renderOnce();
+            }
+            if (hitMesh && hoveredFlattenMeshRef.current !== hitMesh) {
+              (hitMesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+              hoveredFlattenMeshRef.current = hitMesh;
+              renderOnce();
+            }
+            renderer.domElement.style.cursor = hitMesh ? 'pointer' : '';
+            return;
+          }
+
+          if (plateActionMeshesRef.current.length > 0) {
+            const hoverHits = raycaster.intersectObjects(plateActionMeshesRef.current, false);
+            if (hoverHits.length > 0) {
+              const ud = hoverHits[0].object.userData as {
+                plateId?: string;
+                plateAction?: PlateIconKind;
+                disabled?: boolean;
+              };
+              const overActiveIcon = Boolean(ud.plateAction) && !ud.disabled;
+              renderer.domElement.style.cursor = overActiveIcon ? 'pointer' : 'not-allowed';
+              if (ud.plateId && ud.plateAction) {
+                const key = `${ud.plateId}:${ud.plateAction}:${Math.round(e.clientX / 8)}:${Math.round(e.clientY / 8)}`;
+                if (lastHoveredPlateIconKeyRef.current !== key) {
+                  lastHoveredPlateIconKeyRef.current = key;
+                  onPlateIconHoverRef.current?.({
+                    plateId: ud.plateId,
+                    action: ud.plateAction,
+                    disabled: Boolean(ud.disabled),
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }
+              }
+            } else {
+              renderer.domElement.style.cursor = '';
+              if (lastHoveredPlateIconKeyRef.current !== '') {
+                lastHoveredPlateIconKeyRef.current = '';
+                onPlateIconHoverRef.current?.(null);
+              }
+            }
+          }
         }
         return;
       }
@@ -962,12 +1165,19 @@ export default function SlicerViewport3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (plateOrbitDrag) {
+        plateOrbitDrag = null;
+      }
       if (paintingDrag) {
         paintingDrag = false;
         orbit.enabled = true;
         if (pendingPaintStroke && Object.keys(pendingPaintStroke.updates).length > 0) {
           const flushed = pendingPaintStroke;
           pendingPaintStroke = null;
+          const flushedMesh = meshMapRef.current.get(flushed.stlId);
+          if (flushedMesh) {
+            flushedMesh.userData.skipNextPaintFlushKind = flushed.kind;
+          }
           onPaintTrianglesRef.current?.(flushed.stlId, flushed.kind, flushed.updates);
         } else {
           pendingPaintStroke = null;
@@ -1016,6 +1226,7 @@ export default function SlicerViewport3D({
         return;
       }
 
+      if (e.target !== renderer.domElement) return;
       if (e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       if (!stlGroup.visible) return;
@@ -1083,17 +1294,66 @@ export default function SlicerViewport3D({
         return;
       }
 
-      // Lay on Any Face (`F` tool): clicking a triangle rotates that face flat onto the build plate
-      if (curTool === 'lay_face' && hits.length > 0 && hits[0].face) {
+      // Lay on Any Face (`F` tool): check white Convex-Hull Flatten patches FIRST, then fall back to triangle click
+      if (curTool === 'lay_face') {
+        const fGroup = flattenGroupRef.current;
+        if (fGroup && fGroup.children.length > 0) {
+          const fHits = raycaster.intersectObjects(fGroup.children, false);
+          if (fHits.length > 0) {
+            const patchMesh = fHits[0].object as THREE.Mesh;
+            const hitId = String(patchMesh.userData.stlId ?? '');
+            const localN = patchMesh.userData.localNormal as THREE.Vector3 | undefined;
+            const targetMesh = hitId ? meshMapRef.current.get(hitId) : undefined;
+            if (hitId && localN && targetMesh) {
+              targetMesh.updateMatrixWorld(true);
+              const normalMat = new THREE.Matrix3().getNormalMatrix(targetMesh.matrixWorld);
+              const worldNormal = localN.clone().applyMatrix3(normalMat).normalize();
+              onLayOnFaceRef.current?.(hitId, [worldNormal.x, -worldNormal.z, worldNormal.y]);
+              return;
+            }
+          }
+        }
+        if (hits.length > 0 && hits[0].face) {
+          const mesh = hits[0].object as THREE.Mesh;
+          const hitId = String(mesh.userData.stlId ?? '');
+          if (hitId) {
+            mesh.updateMatrixWorld(true);
+            const normalMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+            const worldNormal = hits[0].face.normal.clone().applyMatrix3(normalMat).normalize();
+            onLayOnFaceRef.current?.(hitId, [worldNormal.x, -worldNormal.z, worldNormal.y]);
+          }
+          return;
+        }
+      }
+
+      // GLGizmoBrimEars: click anywhere near model base on bed to drop a circular brim ear disc
+      if (curTool === 'brim_ears') {
+        if (raycaster.ray.intersectPlane(bedPlane, hitPoint)) {
+          const off = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
+          onPlaceBrimEarRef.current?.([
+            +(hitPoint.x - off.x).toFixed(2),
+            +(-(hitPoint.z - off.z)).toFixed(2),
+            0,
+          ]);
+        }
+        return;
+      }
+
+      // GLGizmoAssembly: pick face point + normal on Object A, then Object B to mate them flush
+      if (curTool === 'assemble' && hits.length > 0 && hits[0].face) {
         const mesh = hits[0].object as THREE.Mesh;
         const hitId = String(mesh.userData.stlId ?? '');
         if (hitId) {
-          // Use inverse-transpose normal matrix so non-uniformly scaled meshes compute the exact world normal
           mesh.updateMatrixWorld(true);
           const normalMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
           const worldNormal = hits[0].face.normal.clone().applyMatrix3(normalMat).normalize();
-          // Three.js Y-up (x, y, z) -> STL Z-up (x, -z, y)
-          onLayOnFaceRef.current?.(hitId, [worldNormal.x, -worldNormal.z, worldNormal.y]);
+          const off = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
+          const pt = hits[0].point;
+          onAssemblePickRef.current?.({
+            stlId: hitId,
+            point: [+(pt.x - off.x).toFixed(2), +(-(pt.z - off.z)).toFixed(2), +pt.y.toFixed(2)],
+            normal: [worldNormal.x, -worldNormal.z, worldNormal.y],
+          });
         }
         return;
       }
@@ -1216,9 +1476,18 @@ export default function SlicerViewport3D({
       });
     };
 
+    const onPointerLeave = () => {
+      if (lastHoveredPlateIconKeyRef.current !== '') {
+        lastHoveredPlateIconKeyRef.current = '';
+        onPlateIconHoverRef.current?.(null);
+      }
+      renderer.domElement.style.cursor = '';
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
     renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
@@ -1265,7 +1534,8 @@ export default function SlicerViewport3D({
       cancelFocusAnim();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       for (const d of disposables) d.dispose();
@@ -1437,7 +1707,7 @@ export default function SlicerViewport3D({
               stlMesh.position.set(-hw, -0.02, hd);
               pGroup.add(stlMesh);
               plateSurfaceMeshesRef.current.push(stlMesh);
-              bedDisposables.push(geo);
+              // Note: geo is WeakMap-cached for session reuse (0 re-parse/GPU re-upload on plate switch)
             } else {
               const slabGeo = new THREE.BoxGeometry(buildVolume.x + 4, 1.2, buildVolume.y + 18);
               const slab = new THREE.Mesh(slabGeo, bambuPeiMaterial ?? activePeiMaterial);
@@ -1550,7 +1820,7 @@ export default function SlicerViewport3D({
               stlMesh.position.y = -0.02;
               pGroup.add(stlMesh);
               plateSurfaceMeshesRef.current.push(stlMesh);
-              bedDisposables.push(geo);
+              // Note: geo is WeakMap-cached for session reuse (0 re-parse/GPU re-upload on plate switch)
             } else {
               const slabGeo = new THREE.BoxGeometry(buildVolume.x + 8, 1.4, buildVolume.y + 12);
               const slab = new THREE.Mesh(slabGeo, activePeiMaterial);
@@ -1596,7 +1866,7 @@ export default function SlicerViewport3D({
               stlMesh.position.y = -0.02;
               pGroup.add(stlMesh);
               plateSurfaceMeshesRef.current.push(stlMesh);
-              bedDisposables.push(geo);
+              // Note: geo is WeakMap-cached for session reuse (0 re-parse/GPU re-upload on plate switch)
             } else {
               const slabGeo = new THREE.BoxGeometry(buildVolume.x + 4, 1.4, buildVolume.y + 18);
               const slab = new THREE.Mesh(slabGeo, activePeiMaterial);
@@ -1641,7 +1911,7 @@ export default function SlicerViewport3D({
               stlMesh.position.y = -0.02;
               pGroup.add(stlMesh);
               plateSurfaceMeshesRef.current.push(stlMesh);
-              bedDisposables.push(geo);
+              // Note: geo is WeakMap-cached for session reuse (0 re-parse/GPU re-upload on plate switch)
             } else {
               const mainSlabGeo = new THREE.BoxGeometry(buildVolume.x + 8, 1.4, buildVolume.y + 8);
               const mainSlab = new THREE.Mesh(mainSlabGeo, activePeiMaterial);
@@ -1773,29 +2043,57 @@ export default function SlicerViewport3D({
     lockedSig,
   ]);
 
-  // 2. Camera Presets (Iso / Top / Front / Side)
+  // 2. Camera Presets (Iso / Top / Bottom / Front / Back / Left / Right / Side) — ALWAYS centered on active plate!
   useEffect(() => {
     const cam = cameraRef.current;
     const orbit = orbitRef.current;
     if (!cam || !orbit) return;
+    const off = plateOffsetsRef.current.get(activePlateIdRef.current) ?? { x: 0, z: 0 };
     const maxDim = Math.max(buildVolume.x, buildVolume.y, buildVolume.z);
     const targetY = Math.min(25, buildVolume.z * 0.1);
     if (cameraPreset.view === 'top') {
-      cam.position.set(0, maxDim * 1.55, 0.01);
-      orbit.target.set(0, 0, 0);
+      cam.position.set(off.x, maxDim * 1.55, off.z + 0.01);
+      orbit.target.set(off.x, 0, off.z);
+    } else if (cameraPreset.view === 'bottom') {
+      cam.position.set(off.x, -maxDim * 1.55, off.z + 0.01);
+      orbit.target.set(off.x, 0, off.z);
     } else if (cameraPreset.view === 'front') {
-      cam.position.set(0, targetY + 15, maxDim * 1.45);
-      orbit.target.set(0, targetY, 0);
-    } else if (cameraPreset.view === 'side') {
-      cam.position.set(maxDim * 1.45, targetY + 15, 0);
-      orbit.target.set(0, targetY, 0);
+      cam.position.set(off.x, targetY + 15, off.z + maxDim * 1.45);
+      orbit.target.set(off.x, targetY, off.z);
+    } else if (cameraPreset.view === 'back') {
+      cam.position.set(off.x, targetY + 15, off.z - maxDim * 1.45);
+      orbit.target.set(off.x, targetY, off.z);
+    } else if (cameraPreset.view === 'left') {
+      cam.position.set(off.x - maxDim * 1.45, targetY + 15, off.z);
+      orbit.target.set(off.x, targetY, off.z);
+    } else if (cameraPreset.view === 'right' || cameraPreset.view === 'side') {
+      cam.position.set(off.x + maxDim * 1.45, targetY + 15, off.z);
+      orbit.target.set(off.x, targetY, off.z);
     } else {
-      cam.position.set(maxDim * 0.45, maxDim * 1.15, maxDim * 1.05);
-      orbit.target.set(0, targetY, 0);
+      cam.position.set(off.x + maxDim * 0.45, maxDim * 1.15, off.z + maxDim * 1.05);
+      orbit.target.set(off.x, targetY, off.z);
     }
     orbit.update();
     renderOnceRef.current?.();
   }, [cameraPreset, buildVolume.x, buildVolume.y, buildVolume.z]);
+
+  // 2B. Keep orbit pivot locked to the center of the active build plate whenever switching plates!
+  useEffect(() => {
+    const cam = cameraRef.current;
+    const orbit = orbitRef.current;
+    if (!cam || !orbit) return;
+    const off = plateOffsetsRef.current.get(activePlateId) ?? { x: 0, z: 0 };
+    const dx = off.x - orbit.target.x;
+    const dz = off.z - orbit.target.z;
+    if (Math.abs(dx) > 0.01 || Math.abs(dz) > 0.01) {
+      orbit.target.x = off.x;
+      orbit.target.z = off.z;
+      cam.position.x += dx;
+      cam.position.z += dz;
+      orbit.update();
+      renderOnceRef.current?.();
+    }
+  }, [activePlateId, platesSig, buildVolume.x, buildVolume.y]);
 
   // 3. Sync STL meshes into stlGroup
   useEffect(() => {
@@ -1810,6 +2108,9 @@ export default function SlicerViewport3D({
         stlGroup.remove(mesh);
         mesh.geometry.dispose();
         (mesh.material as THREE.Material).dispose();
+        mesh.userData.triCache = undefined;
+        mesh.userData.spatialGrid = undefined;
+        mesh.userData.flattenPatches = undefined;
         map.delete(id);
       }
     }
@@ -1832,6 +2133,11 @@ export default function SlicerViewport3D({
           existing.geometry.dispose();
           existing.geometry = newGeo;
           existing.userData.positionsRef = item.parsed.positions;
+          // Invalidate geometry-derived caches so paint/raycast/flatten stay 100% accurate after Decimate/Mirror
+          existing.userData.triCache = undefined;
+          existing.userData.spatialGrid = undefined;
+          existing.userData.flattenPatches = undefined;
+          existing.userData.colorSig = undefined;
           snapMeshToBed(existing);
         }
         // Shift existing mesh if plate layout offsets changed (e.g. adding Plate 2 splits centered Plate 1 left)
@@ -1902,8 +2208,19 @@ export default function SlicerViewport3D({
     const supBlockCol = new THREE.Color('#ef4444');
     const seamEnforceCol = new THREE.Color('#ffffff');
     const seamBlockCol = new THREE.Color('#f43f5e');
+    const fuzzyEnforceCol = new THREE.Color('#a855f7');
+    const fuzzyBlockCol = new THREE.Color('#f59e0b');
+    const flattenDimCol = new THREE.Color('#262a30');
     const paintOverlayKey =
-      gizmoTool === 'paint_support' ? 'sup' : gizmoTool === 'paint_seam' ? 'seam' : 'col';
+      gizmoTool === 'paint_support'
+        ? 'sup'
+        : gizmoTool === 'paint_seam'
+          ? 'seam'
+          : gizmoTool === 'paint_fuzzy'
+            ? 'fuzzy'
+            : gizmoTool === 'lay_face' && flattenMode === 'convex_hull'
+              ? `lay:${selectedId ?? ''}`
+              : 'col';
 
     stlItems.forEach((item) => {
       const mesh = map.get(item.id);
@@ -1918,17 +2235,41 @@ export default function SlicerViewport3D({
         mat.needsUpdate = true;
       }
 
-      const colorSig = `${item.color || '#3b82f6'}|${role}|${paintOverlayKey}|${filPaletteSig}`;
+      const vlActive =
+        varLayerViz && varLayerViz.stlId === item.id && varLayerViz.profile.length >= 2
+          ? varLayerViz
+          : null;
+      const colorSig = `${item.color || '#3b82f6'}|${role}|${paintOverlayKey}|${filPaletteSig}|${vlActive ? `${vlActive.minH}:${vlActive.baseH}:${vlActive.maxH}` : 'no-vl'}`;
       const pc = item.paintColor;
       const ps = item.paintSupport;
       const pm = item.paintSeam;
+      const pfz = item.paintFuzzy;
       const lrRef = item.layerRanges;
+      const vlProfileRef = vlActive?.profile ?? null;
+      // Fast path: live brush stroke already painted exact GPU vertices directly — skip full 350k-tri rebuild!
+      const skipKind = mesh.userData.skipNextPaintFlushKind as string | undefined;
+      if (skipKind) {
+        mesh.userData.skipNextPaintFlushKind = undefined;
+        if (
+          mesh.userData.colorSig === colorSig &&
+          mesh.userData.layerRangesRef === lrRef &&
+          mesh.userData.vlProfileRef === vlProfileRef
+        ) {
+          mesh.userData.paintColorRef = pc;
+          mesh.userData.paintSupportRef = ps;
+          mesh.userData.paintSeamRef = pm;
+          mesh.userData.paintFuzzyRef = pfz;
+          return;
+        }
+      }
       if (
         mesh.userData.colorSig === colorSig &&
         mesh.userData.paintColorRef === pc &&
         mesh.userData.paintSupportRef === ps &&
         mesh.userData.paintSeamRef === pm &&
-        mesh.userData.layerRangesRef === lrRef
+        mesh.userData.paintFuzzyRef === pfz &&
+        mesh.userData.layerRangesRef === lrRef &&
+        mesh.userData.vlProfileRef === vlProfileRef
       ) {
         return;
       }
@@ -1936,12 +2277,18 @@ export default function SlicerViewport3D({
       mesh.userData.paintColorRef = pc;
       mesh.userData.paintSupportRef = ps;
       mesh.userData.paintSeamRef = pm;
+      mesh.userData.paintFuzzyRef = pfz;
       mesh.userData.layerRangesRef = lrRef;
+      mesh.userData.vlProfileRef = vlProfileRef;
 
+      const isFlattenDimmed =
+        gizmoTool === 'lay_face' && flattenMode === 'convex_hull' && item.id === selectedId;
       if (role === 'negative') {
         tmpColor.set('#ef4444');
       } else if (role === 'modifier') {
         tmpColor.set('#f59e0b');
+      } else if (isFlattenDimmed) {
+        tmpColor.copy(flattenDimCol);
       } else {
         tmpColor.set(item.color || '#3b82f6');
       }
@@ -1955,14 +2302,35 @@ export default function SlicerViewport3D({
       const layerRanges = lrRef?.filter((lr) => lr.extruder && lr.extruder > 0) ?? [];
       const showSupOverlay = gizmoTool === 'paint_support';
       const showSeamOverlay = gizmoTool === 'paint_seam';
+      const showFuzzyOverlay = gizmoTool === 'paint_fuzzy';
+      const vlScaleZ = Math.max(0.05, mesh.scale.z || 1);
 
       for (let t = 0; t < triCount; t++) {
+        if (vlActive && role === 'normal' && posArr) {
+          const zBase = t * 9;
+          const avgZ = ((posArr[zBase + 2] + posArr[zBase + 5] + posArr[zBase + 8]) / 3) * vlScaleZ;
+          const h = sampleLayerHeightAtZ(vlActive.profile, avgZ, vlActive.baseH);
+          const [vr, vg, vb] = layerHeightToRgb(h, vlActive.minH, vlActive.baseH, vlActive.maxH);
+          const b = t * 9;
+          arr[b] = vr;
+          arr[b + 1] = vg;
+          arr[b + 2] = vb;
+          arr[b + 3] = vr;
+          arr[b + 4] = vg;
+          arr[b + 5] = vb;
+          arr[b + 6] = vr;
+          arr[b + 7] = vg;
+          arr[b + 8] = vb;
+          continue;
+        }
         let col = tmpColor;
-        if (role === 'normal') {
+        if (role === 'normal' && !isFlattenDimmed) {
           if (showSupOverlay && ps?.[t]) {
             col = ps[t] === 1 ? supEnforceCol : supBlockCol;
           } else if (showSeamOverlay && pm?.[t]) {
             col = pm[t] === 1 ? seamEnforceCol : seamBlockCol;
+          } else if (showFuzzyOverlay && pfz?.[t]) {
+            col = pfz[t] === 1 ? fuzzyEnforceCol : fuzzyBlockCol;
           } else if (pc?.[t]) {
             col = filColorCache.get(pc[t]) ?? tmpColor;
           } else if (layerRanges.length > 0 && posArr) {
@@ -2027,7 +2395,65 @@ export default function SlicerViewport3D({
     }
 
     renderOnceRef.current?.();
-  }, [stlItems, platesSig, activePlateId, projectFilaments, gizmoTool]);
+  }, [stlItems, platesSig, activePlateId, projectFilaments, gizmoTool, varLayerViz, flattenMode, selectedId]);
+
+  // 3A-bis. GLGizmoFlatten: Build clickable white 3D Convex-Hull patches on the selected model (1:1 with OEM slicers)
+  useEffect(() => {
+    const fGroup = flattenGroupRef.current;
+    if (!fGroup) return;
+    hoveredFlattenMeshRef.current = null;
+    while (fGroup.children.length > 0) {
+      const ch = fGroup.children[0] as THREE.Mesh;
+      fGroup.remove(ch);
+      ch.geometry?.dispose?.();
+      if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
+      else ch.material?.dispose?.();
+    }
+
+    if (mode !== 'prepare' || gizmoTool !== 'lay_face' || flattenMode !== 'convex_hull' || !selectedId) {
+      renderOnceRef.current?.();
+      return;
+    }
+
+    const item = stlItems.find((s) => s.id === selectedId);
+    const targetMesh = meshMapRef.current.get(selectedId);
+    if (!item || !targetMesh) {
+      renderOnceRef.current?.();
+      return;
+    }
+
+    let patches = targetMesh.userData.flattenPatches as
+      | ReturnType<typeof computeFlattenHullPatches>
+      | undefined;
+    if (!patches) {
+      patches = computeFlattenHullPatches(item.parsed.positions);
+      targetMesh.userData.flattenPatches = patches;
+    }
+    targetMesh.updateMatrixWorld(true);
+    fGroup.position.copy(targetMesh.position);
+    fGroup.quaternion.copy(targetMesh.quaternion);
+    fGroup.scale.copy(targetMesh.scale);
+
+    for (const patch of patches) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(patch.positions, 3));
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xe8edf2,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.userData = { stlId: item.id, localNormal: patch.normal };
+      fGroup.add(m);
+    }
+
+    renderOnceRef.current?.();
+  }, [mode, gizmoTool, flattenMode, selectedId, stlItems, externalTransform?.seq, externalTransforms?.seq]);
 
   // 3B. Multi-Color Prime Tower 3D visualization per plate (Prepare mode — matches OrcaSlicer / Anycubic Slicer Next)
   const primeTowersSig = (primeTowers ?? [])

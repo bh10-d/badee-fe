@@ -1,10 +1,12 @@
-import { ChevronDown, ChevronUp, Compass, Pause, Play, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pause, Play, X } from 'lucide-react';
+import type { RefObject } from 'react';
 import type { CameraPreset } from '@/components/slicer/viewport/SlicerViewport3D';
 import { useI18n } from '@/lib/i18n';
 import type { GcodeParseResult } from '@/lib/plate-parser';
 import { cn } from '@/lib/utils';
 import type { LayerAction } from '@/types';
 import type { StudioStageMode } from './SlicerTopBar';
+import { ViewportViewCube } from './ViewportViewCube';
 
 interface Props {
   stageMode: StudioStageMode;
@@ -17,6 +19,7 @@ interface Props {
   layerActions: LayerAction[];
   projectFilamentsCount: number;
   cameraPresetView: CameraPreset;
+  viewCubeElRef: RefObject<HTMLDivElement | null>;
   onChangePreviewLayer: (updater: number | ((prev: number) => number)) => void;
   onChangePreviewMinLayer: (val: number) => void;
   onToggleSingleLayer: () => void;
@@ -37,7 +40,7 @@ export function SlicerBottomScrubber({
   singleLayer,
   isPlayingToolhead,
   layerActions,
-  cameraPresetView,
+  viewCubeElRef,
   onChangePreviewLayer,
   onChangePreviewMinLayer,
   onToggleSingleLayer,
@@ -183,31 +186,7 @@ export function SlicerBottomScrubber({
         </div>
       )}
 
-      <div className="absolute bottom-3 left-3 z-10 flex items-center gap-0.5 rounded-[4px] border border-studio-border-strong bg-studio-panel/95 p-1 text-[10px] shadow-md backdrop-blur-xs">
-        <Compass className="mx-1 h-3.5 w-3.5 text-primary" />
-        {(
-          [
-            ['iso', 'Iso'],
-            ['top', 'Top'],
-            ['front', 'Front'],
-            ['side', 'Side'],
-          ] as const
-        ).map(([view, label]) => (
-          <button
-            key={view}
-            type="button"
-            onClick={() => onSelectCameraPreset(view)}
-            className={cn(
-              'rounded-[2px] px-2 py-0.5 font-medium cursor-pointer transition-colors',
-              cameraPresetView === view
-                ? 'bg-primary text-white'
-                : 'text-studio-fg-muted hover:bg-studio-elevated hover:text-studio-fg',
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <ViewportViewCube cubeElRef={viewCubeElRef} onSelectCameraPreset={onSelectCameraPreset} />
     </>
   );
 }

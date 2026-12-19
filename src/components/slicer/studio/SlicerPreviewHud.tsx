@@ -1,12 +1,16 @@
+import { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Code2,
+  Coins,
   Database,
   Download,
+  Flame,
   Gauge,
   Layers,
   Loader2,
@@ -17,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Weight,
   X,
 } from 'lucide-react';
 import { formatSec, MODEL_COLORS } from '@/components/slicer/studio/slicer-studio.helpers';
@@ -26,6 +31,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
 import type { GcodeParseResult } from '@/lib/plate-parser';
+import { buildSlicingResultSummary } from '@/lib/slicing-result-stats';
 import type {
   PrintQualityReport,
   QualityParamPatch,
@@ -178,8 +184,23 @@ export function SlicerPreviewHud({
   onQueueSliced,
 }: SlicerPreviewHudProps) {
   const { bi, lang } = useI18n();
+  const [resultExpanded, setResultExpanded] = useState(true);
 
-  if (!visible || !gcodeParsed) return null;
+  const slicingSummary = useMemo(
+    () =>
+      gcodeParsed
+        ? buildSlicingResultSummary({
+            gcodeText: slicedGcode?.text,
+            gcodeParsed,
+            sliceJob,
+            projectFilaments,
+            defaultMaterialCode,
+          })
+        : null,
+    [slicedGcode?.text, gcodeParsed, sliceJob, projectFilaments, defaultMaterialCode],
+  );
+
+  if (!visible || !gcodeParsed || !slicingSummary) return null;
 
   const safetyAlerts = qualityReport?.safetyAlerts ?? [];
   const knowledgePatches = qualityReport?.knowledgePatches ?? [];
@@ -1474,37 +1495,176 @@ export function SlicerPreviewHud({
           </div>
         )}
 
-        {/* Slicing Result Summary */}
+        {/* OEM Slicing Result Panel (1:1 with BambuStudio / ElegooSlicer / Anycubic Slicer Next / Orca-Flashforge) */}
         {!previewHudCollapsed && (
           <>
-            <div className="mt-2 space-y-1 text-[11px] tabular-nums">
-              {sliceJob?.result && (
-                <>
-                  <div className="flex justify-between text-studio-fg-secondary">
-                    <span>Filament used</span>
-                    <span className="font-semibold text-studio-fg">
-                      {sliceJob.result.filamentGrams}g ({sliceJob.result.filamentMeters}m)
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-studio-fg-secondary">
-                    <span>Total print time</span>
-                    <span className="font-semibold text-primary">
-                      ~{formatSec(sliceJob.result.estimatedSec)}
-                    </span>
-                  </div>
-                </>
-              )}
-              <div className="flex justify-between text-studio-fg-secondary">
-                <span>Layer / Z Height</span>
-                <span className="font-medium text-studio-fg">
-                  {previewLayer}/{gcodeParsed.layers.length} ({gcodeParsed.layerZ?.[previewLayer - 1] ?? 0}mm)
+            <div className="mt-2 rounded-[4px] border border-studio-border-strong bg-studio-surface/90 p-2 text-[10.5px] tabular-nums">
+              <button
+                type="button"
+                onClick={() => setResultExpanded((v) => !v)}
+                className="flex w-full items-center justify-between text-left cursor-pointer"
+              >
+                <span className="font-semibold text-studio-fg">
+                  {bi('Kết quả cắt lớp (Slicing Result)', 'Slicing Result')}
                 </span>
-              </div>
-              {gcodeParsed.truncated && (
-                <div className="text-[9.5px] leading-tight text-studio-fg-muted">
-                  {lang === 'vi'
-                    ? 'Xem trước đã gộp vi-đoạn để mượt GPU (đủ 100% lớp & G-code gốc giữ nguyên).'
-                    : 'Preview coalesced micro-segments for smooth GPU rendering (100% layers & raw G-code intact).'}
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono text-primary">
+                  {slicingSummary.estimatedSec > 0 ? formatSec(slicingSummary.estimatedSec) : '—'}
+                  {resultExpanded ? (
+                    <ChevronUp className="h-3 w-3 text-studio-fg-muted" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3 text-studio-fg-muted" />
+                  )}
+                </span>
+              </button>
+
+              {resultExpanded && (
+                <div className="mt-1.5 space-y-2 border-t border-studio-border pt-1.5">
+                  {/* 2x2 Key Metrics Grid */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div className="rounded bg-studio-panel px-2 py-1">
+                      <div className="flex items-center gap-1 text-[9.5px] text-studio-fg-muted">
+                        <Clock className="h-2.5 w-2.5 text-primary" />
+                        {bi('Tổng thời gian', 'Total Time')}
+                      </div>
+                      <div className="font-mono text-[11.5px] font-bold text-primary">
+                        {slicingSummary.estimatedSec > 0 ? formatSec(slicingSummary.estimatedSec) : '—'}
+                      </div>
+                      {slicingSummary.firstLayerSec ? (
+                        <div className="text-[9px] text-studio-fg-muted">
+                          {bi('Lớp 1:', '1st layer:')} {formatSec(slicingSummary.firstLayerSec)}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="rounded bg-studio-panel px-2 py-1">
+                      <div className="flex items-center gap-1 text-[9.5px] text-studio-fg-muted">
+                        <Weight className="h-2.5 w-2.5 text-emerald-500" />
+                        {bi('Tổng nhựa', 'Total Filament')}
+                      </div>
+                      <div className="font-mono text-[11.5px] font-bold text-studio-fg">
+                        {slicingSummary.totalGrams.toFixed(1)}g
+                      </div>
+                      <div className="text-[9px] text-studio-fg-muted">
+                        {slicingSummary.totalMeters.toFixed(2)}m · {slicingSummary.totalVolumeCm3.toFixed(1)}cm³
+                      </div>
+                    </div>
+
+                    <div className="rounded bg-studio-panel px-2 py-1">
+                      <div className="flex items-center gap-1 text-[9.5px] text-studio-fg-muted">
+                        <Coins className="h-2.5 w-2.5 text-amber-500" />
+                        {bi('Chi phí nhựa', 'Est. Cost')}
+                      </div>
+                      <div className="font-mono text-[11px] font-semibold text-studio-fg">
+                        {slicingSummary.estimatedCostVnd.toLocaleString('vi-VN')}đ
+                      </div>
+                      <div className="text-[9px] text-studio-fg-muted">
+                        ~${slicingSummary.estimatedCostUsd.toFixed(2)}
+                        {slicingSummary.wasteRatioPct > 0
+                          ? ` · ${bi('Hao phí', 'Waste')} ${slicingSummary.wasteRatioPct}%`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="rounded bg-studio-panel px-2 py-1">
+                      <div className="flex items-center gap-1 text-[9.5px] text-studio-fg-muted">
+                        <Layers className="h-2.5 w-2.5 text-sky-500" />
+                        {bi('Lớp / Chiều cao', 'Layers / Z')}
+                      </div>
+                      <div className="font-mono text-[11px] font-semibold text-studio-fg">
+                        {previewLayer}/{slicingSummary.totalLayers}
+                      </div>
+                      <div className="text-[9px] text-studio-fg-muted">
+                        Z {(gcodeParsed.layerZ?.[previewLayer - 1] ?? 0).toFixed(1)} / {slicingSummary.maxZMm}mm
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Per-Filament Breakdown Table (Model / Support / Flushed / Tower / Total) */}
+                  <div className="overflow-x-auto rounded border border-studio-border bg-studio-panel/70">
+                    <table className="w-full text-[9.5px] font-mono">
+                      <thead>
+                        <tr className="border-b border-studio-border text-studio-fg-muted">
+                          <th className="px-1.5 py-1 text-left font-sans font-semibold">
+                            {bi('Nhựa', 'Spool')}
+                          </th>
+                          <th className="px-1 py-1 text-right font-sans font-semibold">Model</th>
+                          {slicingSummary.hasSupport && (
+                            <th className="px-1 py-1 text-right font-sans font-semibold">Sup</th>
+                          )}
+                          {slicingSummary.hasFlushed && (
+                            <th className="px-1 py-1 text-right font-sans font-semibold">Flush</th>
+                          )}
+                          {slicingSummary.hasTower && (
+                            <th className="px-1 py-1 text-right font-sans font-semibold">Tower</th>
+                          )}
+                          <th className="px-1.5 py-1 text-right font-sans font-semibold">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {slicingSummary.filaments.map((f) => (
+                          <tr key={f.toolId} className="border-b border-studio-border/50 last:border-b-0">
+                            <td className="px-1.5 py-1 font-sans">
+                              <span className="inline-flex items-center gap-1 text-studio-fg">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full border border-studio-border-strong"
+                                  style={{ backgroundColor: f.colorHex }}
+                                />
+                                #{f.toolId + 1} {f.material}
+                              </span>
+                            </td>
+                            <td className="px-1 py-1 text-right text-studio-fg-secondary">
+                              {f.modelGrams.toFixed(1)}g
+                            </td>
+                            {slicingSummary.hasSupport && (
+                              <td className="px-1 py-1 text-right text-emerald-600 dark:text-emerald-400">
+                                {f.supportGrams.toFixed(1)}g
+                              </td>
+                            )}
+                            {slicingSummary.hasFlushed && (
+                              <td className="px-1 py-1 text-right text-amber-600 dark:text-amber-400">
+                                {f.flushedGrams.toFixed(1)}g
+                              </td>
+                            )}
+                            {slicingSummary.hasTower && (
+                              <td className="px-1 py-1 text-right text-sky-600 dark:text-sky-400">
+                                {f.towerGrams.toFixed(1)}g
+                              </td>
+                            )}
+                            <td className="px-1.5 py-1 text-right font-semibold text-studio-fg">
+                              {f.totalGrams.toFixed(1)}g
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Print Telemetry Bar (Temps, Max Speed, Peak Flow, Toolchanges) */}
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded bg-studio-panel px-2 py-1 text-[9.5px] text-studio-fg-secondary">
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <Flame className="h-2.5 w-2.5 text-orange-500" />
+                      {slicingSummary.nozzleTempC ? `${slicingSummary.nozzleTempC}°C` : '—'}
+                      {slicingSummary.bedTempC ? ` / Bed ${slicingSummary.bedTempC}°C` : ''}
+                      {slicingSummary.chamberTempC ? ` / Ch ${slicingSummary.chamberTempC}°C` : ''}
+                    </span>
+                    <span className="font-mono">
+                      {slicingSummary.maxSpeedMmS > 0 ? `${slicingSummary.maxSpeedMmS} mm/s` : ''}
+                      {slicingSummary.maxFlowMm3S > 0 ? ` · ${slicingSummary.maxFlowMm3S} mm³/s` : ''}
+                    </span>
+                    {slicingSummary.toolchangeCount > 0 && (
+                      <span className="font-mono font-semibold text-cyan-600 dark:text-cyan-400">
+                        {bi('Đổi màu:', 'Changes:')} {slicingSummary.toolchangeCount}
+                      </span>
+                    )}
+                  </div>
+
+                  {gcodeParsed.truncated && (
+                    <div className="text-[9.5px] leading-tight text-studio-fg-muted">
+                      {lang === 'vi'
+                        ? 'Xem trước đã gộp vi-đoạn để mượt GPU (đủ 100% lớp & G-code gốc giữ nguyên).'
+                        : 'Preview coalesced micro-segments for smooth GPU rendering (100% layers & raw G-code intact).'}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

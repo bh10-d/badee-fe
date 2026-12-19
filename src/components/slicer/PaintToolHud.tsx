@@ -10,6 +10,8 @@ export function PaintToolHud({
   paintConfig,
   projectFilaments,
   paintedCount,
+  flattenMode = 'convex_hull',
+  onChangeFlattenMode,
   onChangeConfig,
   onClearPaint,
   onClose,
@@ -18,6 +20,8 @@ export function PaintToolHud({
   paintConfig: PaintToolConfig;
   projectFilaments: ProjectFilament[];
   paintedCount: number;
+  flattenMode?: 'convex_hull' | 'triangle';
+  onChangeFlattenMode?: (mode: 'convex_hull' | 'triangle') => void;
   onChangeConfig: (patch: Partial<PaintToolConfig>) => void;
   onClearPaint: () => void;
   onClose: () => void;
@@ -29,6 +33,7 @@ export function PaintToolHud({
     gizmoTool !== 'paint_color' &&
     gizmoTool !== 'paint_support' &&
     gizmoTool !== 'paint_seam' &&
+    gizmoTool !== 'paint_fuzzy' &&
     gizmoTool !== 'lay_face'
   ) {
     return null;
@@ -36,10 +41,30 @@ export function PaintToolHud({
 
   if (gizmoTool === 'lay_face') {
     return (
-      <div className="pointer-events-auto absolute top-12 right-3 z-20 flex max-w-[300px] items-center gap-2 rounded-md border border-primary/40 bg-studio-panel/95 px-3 py-1.5 text-[11px] text-studio-fg shadow-lg backdrop-blur-md">
-        <span className="font-semibold text-primary">Lay on Face:</span>
-        <span className="text-studio-fg-secondary">
-          {bi('Click mặt phẳng muốn úp xuống bàn', 'Click a flat face to lay on bed')}
+      <div className="pointer-events-auto absolute top-12 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 rounded-md border border-primary/45 bg-studio-panel/96 px-3 py-2 text-[11px] text-studio-fg shadow-xl backdrop-blur-md">
+        <span className="font-semibold text-primary">Mode:</span>
+        <label className="flex items-center gap-1 cursor-pointer select-none">
+          <input
+            type="radio"
+            name="flatten-mode"
+            checked={flattenMode === 'convex_hull'}
+            onChange={() => onChangeFlattenMode?.('convex_hull')}
+            className="accent-primary cursor-pointer"
+          />
+          <span>Convex hull</span>
+        </label>
+        <label className="flex items-center gap-1 cursor-pointer select-none">
+          <input
+            type="radio"
+            name="flatten-mode"
+            checked={flattenMode === 'triangle'}
+            onChange={() => onChangeFlattenMode?.('triangle')}
+            className="accent-primary cursor-pointer"
+          />
+          <span>{bi('Tam giác (Triangle)', 'Triangular facet')}</span>
+        </label>
+        <span className="text-[10px] text-studio-fg-muted hidden sm:inline">
+          · {bi('Click mảng trắng để úp mặt xuống bàn', 'Click any white patch to lay flat')}
         </span>
         <button
           type="button"
@@ -58,7 +83,9 @@ export function PaintToolHud({
       ? bi('Tô Màu 3D', 'Color Painting')
       : gizmoTool === 'paint_support'
         ? bi('Tô Support 3D', 'Support Painting')
-        : bi('Tô Đường Seam 3D', 'Seam Painting');
+        : gizmoTool === 'paint_fuzzy'
+          ? bi('Tô Nhám Bề Mặt (Fuzzy Skin)', 'Fuzzy Skin Painting')
+          : bi('Tô Đường Seam 3D', 'Seam Painting');
 
   return (
     <div className="pointer-events-auto absolute top-12 right-3 z-20 w-[288px] max-w-[calc(100%-24px)] rounded-md border border-studio-border-strong bg-studio-panel/95 p-2.5 text-xs text-studio-fg shadow-xl backdrop-blur-md">
@@ -134,26 +161,51 @@ export function PaintToolHud({
               <button
                 type="button"
                 onClick={() =>
-                  onChangeConfig(gizmoTool === 'paint_support' ? { supportState: 1 } : { seamState: 1 })
+                  onChangeConfig(
+                    gizmoTool === 'paint_support'
+                      ? { supportState: 1 }
+                      : gizmoTool === 'paint_fuzzy'
+                        ? { fuzzyState: 1 }
+                        : { seamState: 1 },
+                  )
                 }
                 className={cn(
                   'flex items-center justify-center gap-1.5 rounded border py-1 text-[11px] font-semibold transition-colors cursor-pointer',
-                  (gizmoTool === 'paint_support' ? paintConfig.supportState : paintConfig.seamState) === 1
+                  (gizmoTool === 'paint_support'
+                    ? paintConfig.supportState
+                    : gizmoTool === 'paint_fuzzy'
+                      ? (paintConfig.fuzzyState ?? 1)
+                      : paintConfig.seamState) === 1
                     ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     : 'border-studio-border bg-studio-surface text-studio-fg-secondary hover:border-studio-border-strong',
                 )}
               >
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <span
+                  className={cn(
+                    'h-2 w-2 rounded-full',
+                    gizmoTool === 'paint_fuzzy' ? 'bg-purple-500' : 'bg-emerald-500',
+                  )}
+                />
                 Enforcer
               </button>
               <button
                 type="button"
                 onClick={() =>
-                  onChangeConfig(gizmoTool === 'paint_support' ? { supportState: 2 } : { seamState: 2 })
+                  onChangeConfig(
+                    gizmoTool === 'paint_support'
+                      ? { supportState: 2 }
+                      : gizmoTool === 'paint_fuzzy'
+                        ? { fuzzyState: 2 }
+                        : { seamState: 2 },
+                  )
                 }
                 className={cn(
                   'flex items-center justify-center gap-1.5 rounded border py-1 text-[11px] font-semibold transition-colors cursor-pointer',
-                  (gizmoTool === 'paint_support' ? paintConfig.supportState : paintConfig.seamState) === 2
+                  (gizmoTool === 'paint_support'
+                    ? paintConfig.supportState
+                    : gizmoTool === 'paint_fuzzy'
+                      ? (paintConfig.fuzzyState ?? 1)
+                      : paintConfig.seamState) === 2
                     ? 'border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300'
                     : 'border-studio-border bg-studio-surface text-studio-fg-secondary hover:border-studio-border-strong',
                 )}

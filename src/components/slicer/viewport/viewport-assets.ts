@@ -184,7 +184,11 @@ export function speedToRgb(speed: number, minS: number, maxS: number): [number, 
   return [1.0, 0.9 - k * 0.72, 0.15];
 }
 
+const parsedStlGeoCache = new WeakMap<ArrayBuffer, THREE.BufferGeometry>();
+
 export function buildGeometryFromBinaryStl(buffer: ArrayBuffer): THREE.BufferGeometry {
+  const cached = parsedStlGeoCache.get(buffer);
+  if (cached) return cached;
   const view = new DataView(buffer);
   const triCount = view.getUint32(80, true);
   const positions = new Float32Array(triCount * 9);
@@ -205,6 +209,7 @@ export function buildGeometryFromBinaryStl(buffer: ArrayBuffer): THREE.BufferGeo
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.computeVertexNormals();
+  parsedStlGeoCache.set(buffer, geo);
   return geo;
 }
 

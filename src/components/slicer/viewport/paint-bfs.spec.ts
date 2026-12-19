@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createPrimitiveStl } from '@/lib/stl-mesh-ops';
-import { buildTriangleAdjacency, computePaintTriangleUpdates } from './paint-bfs';
+import {
+  buildMeshSpatialGrid,
+  buildTriangleAdjacency,
+  computePaintTriangleUpdates,
+  raycastMeshGrid,
+} from './paint-bfs';
 import type { PaintToolConfig } from './viewport.types';
 
 const baseCfg: PaintToolConfig = {
@@ -81,5 +86,35 @@ describe('paint-bfs', () => {
     });
     expect(updates[0]).toBe(0);
     expect(Object.keys(updates).length).toBeLessThan(12);
+  });
+
+  it('raycasts a grid mesh accurately via 3D DDA spatial grid', () => {
+    // 20x20 subdivided plane at z=0 spanning [0..40, 0..40]
+    const quads = 20;
+    const step = 2;
+    const pos = new Float32Array(quads * quads * 18);
+    let p = 0;
+    for (let y = 0; y < quads; y++) {
+      for (let x = 0; x < quads; x++) {
+        const x0 = x * step;
+        const y0 = y * step;
+        const x1 = x0 + step;
+        const y1 = y0 + step;
+        pos.set([x0, y0, 0, x1, y0, 0, x1, y1, 0, x0, y0, 0, x1, y1, 0, x0, y1, 0], p);
+        p += 18;
+      }
+    }
+    const grid = buildMeshSpatialGrid(pos, 8);
+    // Cast ray straight down from (10.5, 10.5, 50)
+    const hit = raycastMeshGrid(grid, pos, 10.5, 10.5, 50, 0, 0, -1);
+    expect(hit).not.toBeNull();
+    expect(hit!.dist).toBeCloseTo(50, 2);
+    expect(hit!.lx).toBeCloseTo(10.5, 2);
+    expect(hit!.ly).toBeCloseTo(10.5, 2);
+    expect(hit!.lz).toBeCloseTo(0, 2);
+
+    // Ray outside bounds should miss
+    const miss = raycastMeshGrid(grid, pos, 200, 200, 50, 0, 0, -1);
+    expect(miss).toBeNull();
   });
 });

@@ -12,6 +12,7 @@ export interface StudioStlItem {
   paintColor?: Record<number, number>;
   paintSupport?: Record<number, number>;
   paintSeam?: Record<number, number>;
+  paintFuzzy?: Record<number, number>;
   initialTransform?: Partial<ObjectTransform>;
 }
 
@@ -36,9 +37,12 @@ export type GizmoTool =
   | 'lay_face'
   | 'paint_color'
   | 'paint_support'
-  | 'paint_seam';
+  | 'paint_seam'
+  | 'paint_fuzzy'
+  | 'brim_ears'
+  | 'assemble';
 
-export type CameraPreset = 'iso' | 'top' | 'front' | 'side';
+export type CameraPreset = 'iso' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'side';
 
 export type PreviewColorScheme =
   | 'filament'
@@ -60,6 +64,7 @@ export interface PaintToolConfig {
   activeFilamentId: number;
   supportState: 1 | 2;
   seamState: 1 | 2;
+  fuzzyState?: 1 | 2;
 }
 
 export interface MeasureResult {
@@ -147,11 +152,25 @@ export interface SlicerViewportProps {
   cutAxis?: 'z' | 'x' | 'y';
   jointPreview?: JointPreviewConfig | null;
   explodeFactor?: number;
+  varLayerViz?: {
+    stlId: string;
+    profile: number[];
+    minH: number;
+    baseH: number;
+    maxH: number;
+  } | null;
+  flattenMode?: 'convex_hull' | 'triangle';
+  onPlaceBrimEar?: (pt: [number, number, number]) => void;
+  onAssemblePick?: (pick: {
+    stlId: string;
+    point: [number, number, number];
+    normal: [number, number, number];
+  }) => void;
   onMeasureResult?: (res: MeasureResult | null) => void;
   onPaintPoint?: (kind: 'support' | 'seam', pt: [number, number, number]) => void;
   onPaintTriangles?: (
     id: string,
-    kind: 'color' | 'support' | 'seam',
+    kind: 'color' | 'support' | 'seam' | 'fuzzy',
     updates: Record<number, number>,
   ) => void;
   onLayOnFace?: (id: string, faceNormalStl: [number, number, number]) => void;
@@ -168,4 +187,14 @@ export interface SlicerViewportProps {
     action: 'delete' | 'orient' | 'arrange' | 'lock' | 'settings' | 'move_front',
     screenPos: { x: number; y: number },
   ) => void;
+  onPlateIconHover?: (
+    info: {
+      plateId: string;
+      action: 'delete' | 'orient' | 'arrange' | 'lock' | 'settings' | 'move_front';
+      disabled: boolean;
+      x: number;
+      y: number;
+    } | null,
+  ) => void;
+  onCameraOrientationChange?: (yawDeg: number, pitchDeg: number) => void;
 }
